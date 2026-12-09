@@ -2,9 +2,15 @@
 
 > **Prototype.** This route works, but involves several manual steps and is likely to change.
 
-This guide applies if your structures are `.pdb` files, or have ligands under placeholder names such as `LIG`. mmCIF files with CCD ligands do not need it, and can be passed to `finetune-pipeline` directly.
+This guide applies if your structures are `.pdb` files, are predicted by OpenFold3 or another structure predictor, or have ligands under placeholder names such as `LIG`. mmCIF files with CCD ligands do not need it, and can be passed to `finetune-pipeline` directly.
 
 `prepare-inputs` converts your files into mmCIFs that `finetune-pipeline` accepts. It is a separate command, run before the pipeline.
+
+## Predicted structures
+
+mmCIF files written by OpenFold3 and other structure predictors also need `prepare-inputs`. They lack fields that `finetune-pipeline` requires, such as `entity_poly` and a release date, and their ligands have names such as `LIG0` that are not CCD codes.
+
+Prepare them like any other input. In the ligand table, give each ligand's residue name as it appears in the file (for example `LIG0`) and its SMILES. A restraint CIF is not needed: `prepare-inputs` reads the ligand's bonds from the file's own `chem_comp_bond` rows. Set `--release-date` to the date you want template cutoffs measured from, since a predicted structure has none.
 
 ## 1. Choose your chains
 

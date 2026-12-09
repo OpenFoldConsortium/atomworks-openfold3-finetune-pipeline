@@ -77,8 +77,9 @@ Most users do not need it. `finetune-pipeline` works directly on mmCIF files fro
 | mmCIF files whose ligands are CCD codes, or are defined in the file | `finetune-pipeline` only |
 | `.pdb` files | `prepare-inputs`, then `finetune-pipeline` |
 | Ligands under a placeholder name such as `LIG` | `prepare-inputs`, then `finetune-pipeline` |
+| Predicted structures from OpenFold3 or another structure predictor | `prepare-inputs`, then `finetune-pipeline` |
 
-`prepare-inputs` is a separate command, and `finetune-pipeline` does not run it. For details, see [Prepare a dataset from PDB files](how-to/pdb-datasets.md).
+`prepare-inputs` is a separate command, and `finetune-pipeline` does not run it. For details, see [Prepare a dataset from PDB files](how-to/pdb-datasets.md), which also covers [predicted structures](how-to/pdb-datasets.md#predicted-structures).
 
 ## Where to go next
 
