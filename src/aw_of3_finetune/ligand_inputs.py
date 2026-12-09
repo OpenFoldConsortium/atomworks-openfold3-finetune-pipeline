@@ -1,7 +1,8 @@
 """Ligand definitions for in-house structures: bond orders from a SMILES, atom names from the input.
 
-The SMILES is the only source of bond orders; a restraint CIF (or the geometry) gives
-connectivity. A SMILES that cannot be matched onto the atoms is an error, never a fallback.
+The SMILES is the only source of bond orders. Connectivity comes from a restraint CIF, else
+from the input mmCIF's own chem_comp_bond rows, else from the geometry. A SMILES that cannot
+be matched onto the atoms is an error, never a fallback.
 """
 
 import csv
@@ -11,7 +12,7 @@ from typing import NamedTuple
 
 import numpy as np
 from biotite.structure import AtomArray, BondList, BondType, filter_amino_acids, filter_nucleotides
-from biotite.structure.io.pdbx import CIFFile
+from biotite.structure.io.pdbx import CIFBlock, CIFFile
 from rdkit import Chem
 from rdkit.Chem import AllChem, rdDetermineBonds
 
@@ -119,6 +120,37 @@ def read_restraint_bonds(path: Path, res_name: str) -> list[tuple[str, str]]:
         )
         return [(str(a), str(b)) for a, b in pairs if a in heavy and b in heavy]
     raise ValueError(f"{path}: no chem_comp_bond rows for {res_name!r}")
+
+
+def read_input_bonds(block: CIFBlock, res_name: str) -> list[tuple[str, str]] | None:
+    """Bonds (by atom name, any bond type) that an input mmCIF lists for one component.
+
+    Unlike read_restraint_bonds, no chem_comp_atom is needed: structure predictors (OF3, AF3,
+    Boltz) write chem_comp_bond for their ligands but not chem_comp_atom. Pairs may name
+    hydrogens; the caller keeps the heavy-atom ones.
+
+    Args:
+        block: The input's data block.
+        res_name: The component id (comp_id) to read.
+
+    Returns:
+        (atom name, atom name) pairs in file order, or None if the block has no
+        chem_comp_bond rows for res_name.
+    """
+    if "chem_comp_bond" not in block:
+        return None
+    bond_cat = block["chem_comp_bond"]
+    if "comp_id" not in bond_cat or "atom_id_1" not in bond_cat or "atom_id_2" not in bond_cat:
+        return None
+    is_bond = bond_cat["comp_id"].as_array() == res_name
+    if not is_bond.any():
+        return None
+    pairs = zip(
+        bond_cat["atom_id_1"].as_array()[is_bond],
+        bond_cat["atom_id_2"].as_array()[is_bond],
+        strict=True,
+    )
+    return [(str(a), str(b)) for a, b in pairs]
 
 
 def _heavy_atom_mol(

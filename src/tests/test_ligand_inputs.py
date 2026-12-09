@@ -452,3 +452,33 @@ def test_water_and_polymer_residues_are_ignored():
     actual = unlisted_placeholders(atoms, listed={"LIG"}, ccd=ccd)
 
     assert actual == []
+
+
+def _bond_block(rows: list[tuple[str, str, str]]) -> CIFBlock:
+    """A block with only chem_comp_bond rows (comp_id, atom_id_1, atom_id_2), as predictors write."""
+    block = CIFBlock()
+    block["chem_comp_bond"] = CIFCategory(
+        {
+            "comp_id": [row[0] for row in rows],
+            "atom_id_1": [row[1] for row in rows],
+            "atom_id_2": [row[2] for row in rows],
+            "value_order": ["SING"] * len(rows),
+        }
+    )
+    return block
+
+
+def test_input_bonds_are_read_without_chem_comp_atom():
+    block = _bond_block([("ALA", "N", "CA"), ("LIG", "C1", "C2"), ("LIG", "C2", "H1")])
+
+    actual = ligand_inputs.read_input_bonds(block, "LIG")
+
+    expected = [("C1", "C2"), ("C2", "H1")]
+    assert actual == expected
+
+
+def test_input_bonds_for_an_absent_component_are_none():
+    block = _bond_block([("ALA", "N", "CA")])
+
+    assert ligand_inputs.read_input_bonds(block, "LIG") is None
+    assert ligand_inputs.read_input_bonds(CIFBlock(), "LIG") is None

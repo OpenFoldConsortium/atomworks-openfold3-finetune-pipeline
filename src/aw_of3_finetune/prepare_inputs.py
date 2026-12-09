@@ -40,6 +40,7 @@ from aw_of3_finetune.ligand_inputs import (
     _definition_key,
     ccd_codes,
     ligand_definition,
+    read_input_bonds,
     read_restraint_bonds,
     unlisted_placeholders,
 )
@@ -118,12 +119,44 @@ def _pdb_header(path: Path) -> _Header:
     return _Header(None, resolution, method)
 
 
-def _row_definition(atoms: AtomArray, row: LigandRow) -> AtomArray:
+def _input_ligand_bonds(path: Path, res_names: set[str]) -> dict[str, list[tuple[str, str]]]:
+    """The chem_comp_bond rows an input mmCIF gives for each of res_names that has any.
+
+    A .pdb input, or a component without rows, is left out.
+    """
+    if path.suffix.lower() == ".pdb":
+        return {}
+    block = CIFFile.read(path).block
+    found = {name: read_input_bonds(block, name) for name in res_names}
+    return {name: bonds for name, bonds in found.items() if bonds is not None}
+
+
+def _heavy_pairs(bonds: list[tuple[str, str]], copy: AtomArray) -> list[tuple[str, str]]:
+    """The bonds whose two atoms are both heavy atoms of copy.
+
+    Bonds to hydrogens or to unmodelled atoms are dropped; a graph left incomplete then fails
+    the SMILES bond count in ligand_definition.
+    """
+    heavy = {
+        str(name)
+        for name, element in zip(copy.atom_name, copy.element, strict=True)
+        if element.upper() not in {"H", "D"}
+    }
+    return [(a, b) for a, b in bonds if a in heavy and b in heavy]
+
+
+def _row_definition(
+    atoms: AtomArray, row: LigandRow, input_bonds: list[tuple[str, str]] | None = None
+) -> AtomArray:
     """The ligand definition for row, checked to be the same for every copy in the structure.
+
+    Connectivity comes from row's restraint CIF, else from input_bonds (the input mmCIF's own
+    chem_comp_bond rows for the residue), else from the geometry.
 
     Args:
         atoms: The input's atoms, hydrogens included.
         row: One ligand-table row of this structure.
+        input_bonds: The input file's bonds for row's residue, by atom name, or None.
 
     Returns:
         The first copy's definition (output of ligand_definition).
@@ -138,12 +171,16 @@ def _row_definition(atoms: AtomArray, row: LigandRow) -> AtomArray:
     restraint = (
         read_restraint_bonds(row.restraint_cif, row.res_name) if row.restraint_cif else None
     )
-    definitions = [
-        ligand_definition(
-            row.smiles, list(copy.atom_name), list(copy.element), copy.coord, restraint
+    definitions = []
+    for copy in residue_iter(copies):
+        bonds = restraint
+        if bonds is None and input_bonds is not None:
+            bonds = _heavy_pairs(input_bonds, copy)
+        definitions.append(
+            ligand_definition(
+                row.smiles, list(copy.atom_name), list(copy.element), copy.coord, bonds
+            )
         )
-        for copy in residue_iter(copies)
-    ]
     first_key = _definition_key(definitions[0], row.smiles)
     if any(_definition_key(other, row.smiles) != first_key for other in definitions[1:]):
         raise ValueError(f"{row.res_name!r}: copies in this structure differ in atoms or bonds")
@@ -561,7 +598,11 @@ def prepare_structure(
     unlisted = unlisted_placeholders(atoms, listed, ccd)
     if unlisted:
         raise ValueError(f"ligand residue(s) {unlisted} are not in the ligand table")
-    definitions = {row.res_name: (row, _row_definition(atoms, row)) for row in rows}
+    input_bonds = _input_ligand_bonds(path, listed)
+    definitions = {
+        row.res_name: (row, _row_definition(atoms, row, input_bonds.get(row.res_name)))
+        for row in rows
+    }
 
     parse_entries = {name: _registry_entry(d, name) for name, (_, d) in definitions.items()}
     structure, author_by_chain = _parse(path, parse_entries, atoms.chain_id)

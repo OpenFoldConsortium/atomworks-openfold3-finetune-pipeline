@@ -27,6 +27,14 @@ x00242-1,LIG,OC(=O)CC=1C=C(Cl)C=C(Cl)C1,
 | `smiles` | Yes | The ligand's chemistry |
 | `restraint_cif` | No | A restraint CIF from eLBOW, GRADE or AceDRG. Only its bonds are used |
 
+The SMILES gives the ligand's bond orders, but `prepare-inputs` first needs to know which atoms are bonded. It takes these bonds from the first of:
+
+1. The `restraint_cif`, if the row gives one.
+2. The input file's own `chem_comp_bond` rows for the ligand, if it is an mmCIF that has them. Structure predictors such as OpenFold3 write these for their ligands.
+3. The distances between the ligand's atoms.
+
+Distances can add a bond that is not there, when two atoms sit unusually close together. This happens in strained rings such as bicyclo[1.1.1]pentane and cyclobutane, and in predicted poses with distorted geometry. The ligand then has more bonds than its SMILES, and the structure is dropped with a `LigandMatchError`. To avoid this, give a restraint CIF, or use mmCIF inputs that carry `chem_comp_bond`.
+
 ## 3. Write a construct file
 
 The construct file gives the full crystallised sequence, including unmodelled residues, in FASTA format. It is required for any chain with gaps in its residue numbering.

@@ -15,7 +15,13 @@ from openfold3.core.data.io.structure.cif import parse_mmcif
 from openfold3.core.data.primitives.structure.component import mol_from_atomarray
 from rdkit import Chem
 
-from aw_of3_finetune.ligand_inputs import LigandMatchError, LigandNamer, LigandRow, ccd_codes
+from aw_of3_finetune.ligand_inputs import (
+    LigandMatchError,
+    LigandNamer,
+    LigandRow,
+    ccd_codes,
+    read_restraint_bonds,
+)
 from aw_of3_finetune.parsing import parse_structure
 from aw_of3_finetune.pipeline import _read_release_date, _read_resolution
 from aw_of3_finetune.prepare_inputs import (
@@ -551,3 +557,61 @@ def test_prepared_pdb_loads_through_of3(tmp_path, namer, ccd, ccd_path):
     final = CIFFile.read(built.output_dir / "cleaned_structures" / "x00242-1.cif").block
     actual_sequence = final["entity_poly"]["pdbx_seq_one_letter_code_can"].as_array(str)[0].replace("\n", "")
     assert actual_sequence == PXR_CONSTRUCT
+
+
+def _crowded_acid_cif(tmp_path: Path, with_bonds: bool) -> Path:
+    """x00242-1 as an mmCIF whose ligand pose puts two unbonded atoms 1.6 A apart.
+
+    Structure predictors can do this, e.g. across a bicyclo[1.1.1]pentane; geometry then
+    infers a bond the SMILES does not have. With with_bonds, the file carries the ligand's
+    chem_comp_bond rows (and no chem_comp_atom), as OF3/AF3 outputs do.
+    """
+    atoms = PDBFile.read(X00242_PDB).get_structure(model=1)
+    ligand = np.flatnonzero(atoms.res_name == "LIG")
+    names = [str(name) for name in atoms.atom_name[ligand]]
+    by_name = dict(zip(names, ligand, strict=True))
+    bonds = read_restraint_bonds(X00242_RESTRAINT, "LIG")
+    bonded = {frozenset(pair) for pair in bonds}
+    # Move CL1 to 1.6 A from the nearest ligand atom it is not bonded to.
+    moved = by_name["CL1"]
+    others = [n for n in names if n != "CL1" and frozenset(("CL1", n)) not in bonded]
+    target = min(others, key=lambda n: np.linalg.norm(atoms.coord[by_name[n]] - atoms.coord[moved]))
+    direction = atoms.coord[moved] - atoms.coord[by_name[target]]
+    atoms.coord[moved] = atoms.coord[by_name[target]] + 1.6 * direction / np.linalg.norm(direction)
+
+    cif = CIFFile()
+    pdbx.set_structure(cif, atoms, data_block="x00242-1")
+    if with_bonds:
+        cif.block["chem_comp_bond"] = pdbx.CIFCategory(
+            {
+                "comp_id": ["LIG"] * len(bonds),
+                "atom_id_1": [a for a, _ in bonds],
+                "atom_id_2": [b for _, b in bonds],
+                "value_order": ["SING"] * len(bonds),
+                "pdbx_aromatic_flag": ["N"] * len(bonds),
+                "pdbx_stereo_config": ["N"] * len(bonds),
+            }
+        )
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "x00242-1.cif"
+    cif.write(path)
+    return path
+
+
+def test_crowded_pose_without_input_bonds_fails_the_bond_count(tmp_path, namer, ccd):
+    path = _crowded_acid_cif(tmp_path, with_bonds=False)
+    row = LigandRow("x00242-1", "LIG", ACID_SMILES, None)
+
+    with pytest.raises(LigandMatchError, match="bonds"):
+        prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE, PXR_CONSTRUCTS)
+
+
+def test_input_chem_comp_bond_is_used_over_the_geometry(tmp_path, namer, ccd):
+    path = _crowded_acid_cif(tmp_path, with_bonds=True)
+    row = LigandRow("x00242-1", "LIG", ACID_SMILES, None)
+
+    prepared = prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE, PXR_CONSTRUCTS)
+
+    actual = definition_smiles_from_block(_block(prepared.cif_text), prepared.ligand_codes["LIG"])
+    expected = Chem.CanonSmiles(ACID_SMILES)
+    assert actual == expected
