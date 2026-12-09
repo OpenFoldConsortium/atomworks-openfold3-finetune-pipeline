@@ -559,8 +559,8 @@ def test_prepared_pdb_loads_through_of3(tmp_path, namer, ccd, ccd_path):
     assert actual_sequence == PXR_CONSTRUCT
 
 
-def _crowded_acid_cif(tmp_path: Path, with_bonds: bool) -> Path:
-    """x00242-1 as an mmCIF whose ligand pose puts two unbonded atoms 1.6 A apart.
+def _forced_crowded_acid_cif(tmp_path: Path, with_bonds: bool) -> Path:
+    """x00242-1 as an mmCIF, deliberately perturbed so two unbonded ligand atoms are 1.6 A apart.
 
     Structure predictors can do this, e.g. across a bicyclo[1.1.1]pentane; geometry then
     infers a bond the SMILES does not have. With with_bonds, the file carries the ligand's
@@ -598,8 +598,8 @@ def _crowded_acid_cif(tmp_path: Path, with_bonds: bool) -> Path:
     return path
 
 
-def test_crowded_pose_without_input_bonds_fails_the_bond_count(tmp_path, namer, ccd):
-    path = _crowded_acid_cif(tmp_path, with_bonds=False)
+def test_forced_crowded_pose_without_input_bonds_fails_the_bond_count(tmp_path, namer, ccd):
+    path = _forced_crowded_acid_cif(tmp_path, with_bonds=False)
     row = LigandRow("x00242-1", "LIG", ACID_SMILES, None)
 
     with pytest.raises(LigandMatchError, match="bonds"):
@@ -607,7 +607,7 @@ def test_crowded_pose_without_input_bonds_fails_the_bond_count(tmp_path, namer, 
 
 
 def test_input_chem_comp_bond_is_used_over_the_geometry(tmp_path, namer, ccd):
-    path = _crowded_acid_cif(tmp_path, with_bonds=True)
+    path = _forced_crowded_acid_cif(tmp_path, with_bonds=True)
     row = LigandRow("x00242-1", "LIG", ACID_SMILES, None)
 
     prepared = prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE, PXR_CONSTRUCTS)

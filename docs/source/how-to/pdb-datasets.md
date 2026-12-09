@@ -2,7 +2,13 @@
 
 > **Prototype.** This route works, but involves several manual steps and is likely to change.
 
-This guide applies if your structures are `.pdb` files, are predicted by OpenFold3 or another structure predictor, or have ligands under placeholder names such as `LIG`. mmCIF files with CCD ligands do not need it, and can be passed to `finetune-pipeline` directly.
+This guide applies if your structures:
+
+- are `.pdb` files,
+- are predicted by OpenFold3 or another structure predictor, or
+- have ligands under placeholder names such as `LIG`.
+
+mmCIF files with CCD ligands do not need it, and can be passed to `finetune-pipeline` directly.
 
 `prepare-inputs` converts your files into mmCIFs that `finetune-pipeline` accepts. It is a separate command, run before the pipeline.
 
