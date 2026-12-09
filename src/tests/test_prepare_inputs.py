@@ -35,21 +35,23 @@ from aw_of3_finetune.validate import run_validation
 from aw_of3_finetune.validate.check_ids import ATOMS_MATCH_SOURCE, DATASET_LOADS, RESIDUE_NUMBERING
 from ligand_helpers import (
     ACID_ATOM_NAMES,
+    ACID_SMILES,
     BCP_CIF,
     BCP_SMILES,
-    SQUARAMIDE_CIF,
-    SQUARAMIDE_SMILES,
-    ACID_SMILES,
     INDOLE_SMILES,
     PXR_CONSTRUCT,
     PXR_CONSTRUCTS,
+    SQUARAMIDE_CIF,
+    SQUARAMIDE_SMILES,
     X00242_DEPOSITED_H_PDB,
     X00242_PDB,
     X00242_RESTRAINT,
     X00358_ALTLOC_PDB,
     X00358_PDB,
     X00358_RESTRAINT,
+    bonds_by_name,
     definition_smiles_from_block,
+    named_bond_mol,
     reference_smiles_by_chain,
 )
 from validate_helpers import build_dataset, context
@@ -617,9 +619,11 @@ def test_input_chem_comp_bond_is_used_over_the_geometry(tmp_path, namer, ccd):
 
     prepared = prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE, PXR_CONSTRUCTS)
 
-    actual = definition_smiles_from_block(_block(prepared.cif_text), prepared.ligand_codes["LIG"])
-    expected = Chem.CanonSmiles(ACID_SMILES)
+    written = _written_ligand_mol(_block(prepared.cif_text), prepared.ligand_codes["LIG"])
+    actual = set(bonds_by_name(written))
+    expected = {frozenset(pair) for pair in read_restraint_bonds(X00242_RESTRAINT, "LIG")}
     assert actual == expected
+    assert written.HasSubstructMatch(Chem.MolFromSmiles(ACID_SMILES))
 
 
 _PREDICTED = [
@@ -638,12 +642,63 @@ def test_predicted_ligand_geometry_alone_adds_a_bond(path, smiles):
         ligand_definition(smiles, list(ligand.atom_name), list(ligand.element), ligand.coord, None)
 
 
+def _input_ligand_mol(path: Path) -> Chem.Mol:
+    """LIG0 as the input file gives it: atoms from atom_site, bonds from chem_comp_bond."""
+    cif = CIFFile.read(path)
+    atoms = pdbx.get_structure(cif, model=1)
+    ligand = atoms[atoms.res_name == "LIG0"]
+    bond_cat = cif.block["chem_comp_bond"]
+    rows = zip(
+        bond_cat["comp_id"].as_array(),
+        bond_cat["atom_id_1"].as_array(),
+        bond_cat["atom_id_2"].as_array(),
+        bond_cat["value_order"].as_array(),
+        strict=True,
+    )
+    bonds = [(a, b, order) for comp_id, a, b, order in rows if comp_id == "LIG0"]
+    charges = [0] * len(ligand)
+    return named_bond_mol(list(ligand.atom_name), list(ligand.element), charges, bonds)
+
+
+def _written_ligand_mol(block: pdbx.CIFBlock, code: str) -> Chem.Mol:
+    """The ligand as prepare-inputs defines it: chem_comp_atom and chem_comp_bond rows for code."""
+    atom_cat, bond_cat = block["chem_comp_atom"], block["chem_comp_bond"]
+    is_atom = atom_cat["comp_id"].as_array() == code
+    is_bond = bond_cat["comp_id"].as_array() == code
+    bonds = zip(
+        bond_cat["atom_id_1"].as_array()[is_bond],
+        bond_cat["atom_id_2"].as_array()[is_bond],
+        bond_cat["value_order"].as_array()[is_bond],
+        strict=True,
+    )
+    return named_bond_mol(
+        list(atom_cat["atom_id"].as_array()[is_atom]),
+        list(atom_cat["type_symbol"].as_array()[is_atom]),
+        list(atom_cat["charge"].as_array(int, masked_value=0)[is_atom]),
+        list(bonds),
+    )
+
+
 @pytest.mark.parametrize(("path", "smiles"), _PREDICTED)
-def test_predicted_ligand_bonds_come_from_the_files_chem_comp_bond(path, smiles, namer, ccd):
+def test_predicted_ligand_keeps_the_input_files_bonds_atom_for_atom(path, smiles, namer, ccd):
     row = LigandRow(path.stem, "LIG0", smiles, None)
 
     prepared = prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE)
 
-    actual = definition_smiles_from_block(_block(prepared.cif_text), prepared.ligand_codes["LIG0"])
-    expected = Chem.CanonSmiles(Chem.MolToSmiles(Chem.MolFromSmiles(smiles), isomericSmiles=False))
+    actual = bonds_by_name(_written_ligand_mol(_block(prepared.cif_text), prepared.ligand_codes["LIG0"]))
+    expected = bonds_by_name(_input_ligand_mol(path))
     assert actual == expected
+
+
+@pytest.mark.parametrize(("path", "smiles"), _PREDICTED)
+def test_predicted_ligand_is_the_smiles_molecule(path, smiles, namer, ccd):
+    """Same molecule as the SMILES: equal bond count and a substructure match each way."""
+    row = LigandRow(path.stem, "LIG0", smiles, None)
+
+    prepared = prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE)
+
+    actual = _written_ligand_mol(_block(prepared.cif_text), prepared.ligand_codes["LIG0"])
+    expected = Chem.MolFromSmiles(smiles)
+    assert actual.GetNumBonds() == expected.GetNumBonds()
+    assert actual.HasSubstructMatch(expected)
+    assert expected.HasSubstructMatch(actual)

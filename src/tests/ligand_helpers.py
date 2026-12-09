@@ -139,6 +139,47 @@ def definition_smiles_from_block(block: CIFBlock, code: str) -> str:
     return _canonical_smiles(list(elements[heavy]), list(charges[heavy]), bonds)
 
 
+def named_bond_mol(
+    names: list[str],
+    elements: list[str],
+    charges: list[int],
+    bonds: list[tuple[str, str, str]],
+) -> Chem.Mol:
+    """A sanitized heavy-atom molecule whose atoms carry their input name as the "name" prop.
+
+    Args:
+        names: Atom names; hydrogens may be included and are dropped.
+        elements: Elements, same order.
+        charges: Formal charges, same order.
+        bonds: (name, name, CIF value_order) rows; rows naming a dropped atom are skipped.
+
+    Returns:
+        The molecule, aromaticity perceived by RDKit.
+    """
+    mol = Chem.RWMol()
+    index = {}
+    for name, element, charge in zip(names, elements, charges, strict=True):
+        if element.upper() in ("H", "D"):
+            continue
+        atom = Chem.Atom(element.capitalize())
+        atom.SetFormalCharge(int(charge))
+        atom.SetProp("name", str(name))
+        index[str(name)] = mol.AddAtom(atom)
+    for name_1, name_2, order in bonds:
+        if name_1 in index and name_2 in index:
+            mol.AddBond(index[name_1], index[name_2], _CIF_ORDER[order.upper()])
+    Chem.SanitizeMol(mol)
+    return mol.GetMol()
+
+
+def bonds_by_name(mol: Chem.Mol) -> dict[frozenset[str], Chem.BondType]:
+    """{frozenset of the two atom names: RDKit bond type after aromaticity perception}."""
+    return {
+        frozenset((b.GetBeginAtom().GetProp("name"), b.GetEndAtom().GetProp("name"))): b.GetBondType()
+        for b in mol.GetBonds()
+    }
+
+
 def reference_smiles_by_chain(
     cif_path: Path, ligand_codes: set[str], work_dir: Path, ccd: CIFFile
 ) -> dict[str, tuple[str, str]]:
