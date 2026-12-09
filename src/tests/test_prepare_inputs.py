@@ -20,6 +20,7 @@ from aw_of3_finetune.ligand_inputs import (
     LigandNamer,
     LigandRow,
     ccd_codes,
+    ligand_definition,
     read_restraint_bonds,
 )
 from aw_of3_finetune.parsing import parse_structure
@@ -34,6 +35,10 @@ from aw_of3_finetune.validate import run_validation
 from aw_of3_finetune.validate.check_ids import ATOMS_MATCH_SOURCE, DATASET_LOADS, RESIDUE_NUMBERING
 from ligand_helpers import (
     ACID_ATOM_NAMES,
+    BCP_CIF,
+    BCP_SMILES,
+    SQUARAMIDE_CIF,
+    SQUARAMIDE_SMILES,
     ACID_SMILES,
     INDOLE_SMILES,
     PXR_CONSTRUCT,
@@ -614,4 +619,31 @@ def test_input_chem_comp_bond_is_used_over_the_geometry(tmp_path, namer, ccd):
 
     actual = definition_smiles_from_block(_block(prepared.cif_text), prepared.ligand_codes["LIG"])
     expected = Chem.CanonSmiles(ACID_SMILES)
+    assert actual == expected
+
+
+_PREDICTED = [
+    pytest.param(SQUARAMIDE_CIF, SQUARAMIDE_SMILES, id="p021468-squaramide"),
+    pytest.param(BCP_CIF, BCP_SMILES, id="p049807-bicyclopentane"),
+]
+
+
+@pytest.mark.parametrize(("path", "smiles"), _PREDICTED)
+def test_predicted_ligand_geometry_alone_adds_a_bond(path, smiles):
+    """The OF3 pose puts 4-ring diagonal atoms under the C-C bonding cutoff (1.976 A)."""
+    atoms = pdbx.get_structure(CIFFile.read(path), model=1)
+    ligand = atoms[atoms.res_name == "LIG0"]
+
+    with pytest.raises(LigandMatchError, match="bonds"):
+        ligand_definition(smiles, list(ligand.atom_name), list(ligand.element), ligand.coord, None)
+
+
+@pytest.mark.parametrize(("path", "smiles"), _PREDICTED)
+def test_predicted_ligand_bonds_come_from_the_files_chem_comp_bond(path, smiles, namer, ccd):
+    row = LigandRow(path.stem, "LIG0", smiles, None)
+
+    prepared = prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE)
+
+    actual = definition_smiles_from_block(_block(prepared.cif_text), prepared.ligand_codes["LIG0"])
+    expected = Chem.CanonSmiles(Chem.MolToSmiles(Chem.MolFromSmiles(smiles), isomericSmiles=False))
     assert actual == expected

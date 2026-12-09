@@ -36,3 +36,16 @@ Dropped: chain B, waters, DMS, protein residues further away and the original `T
 (one `TER` is written after the protein).
 
 Regenerate: `pixi run python src/tests/fixtures/ligand_inputs/make_fixtures.py --raw-dir <dir>`.
+
+## Predicted structures (`predicted/`)
+
+**Source.** OpenFold3 predictions shared by a pipeline user in a bug report: their structures were
+dropped by `prepare-inputs` with `LigandMatchError` because distance-based bonding added a bond
+across a four-membered ring. The files are verbatim (model 1, pLDDT in `B_iso_or_equiv`); each
+has one protein chain A and one ligand `LIG0` with its bonds in `chem_comp_bond` and no
+`chem_comp_atom`.
+
+| file | protein | ligand `LIG0` | extra bond from distances |
+|---|---|---|---|
+| `p021468.cif` | HDAC8 (UniProt Q9BY41) | `CC(Nc1c(NCCCCCC(=O)NO)c(=O)c1=O)C12CC3CC(CC(C3)C1)C2` (CHEMBL4244764) | both squaramide 4-ring diagonals, 1.89 and 1.95 Å |
+| `p049807.cif` | METTL3 (UniProt Q86U44) | `O=C(NCc1cn2cc(CNCC34CC(C3)C4)ccc2n1)c1cc(=O)n2ccccc2n1` (CHEMBL5406441) | bicyclo[1.1.1]pentane bridgeheads, 1.71 Å |

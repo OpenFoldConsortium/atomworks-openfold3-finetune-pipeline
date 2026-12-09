@@ -20,6 +20,14 @@ X00358_RESTRAINT = LIGAND_INPUTS / "x00358-1" / "DSI_1_F19.cif"
 X00358_WITH_H_PDB = LIGAND_INPUTS / "x00358-1" / "x00358-1_with_h.pdb"
 X00358_ALTLOC_PDB = LIGAND_INPUTS / "x00358-1" / "x00358-1_altloc.pdb"
 
+# OpenFold3 predictions whose ligand LIG0 has a four-membered ring with its diagonal atoms
+# under the distance-bonding cutoff; their chem_comp_bond rows give the right bonds.
+PREDICTED = LIGAND_INPUTS / "predicted"
+SQUARAMIDE_CIF = PREDICTED / "p021468.cif"  # HDAC8 + squaramide: two 4-ring diagonals, 1.89/1.95 A
+SQUARAMIDE_SMILES = "CC(Nc1c(NCCCCCC(=O)NO)c(=O)c1=O)C12CC3CC(CC(C3)C1)C2"
+BCP_CIF = PREDICTED / "p049807.cif"  # METTL3 + bicyclo[1.1.1]pentane: bridgeheads 1.71 A
+BCP_SMILES = "O=C(NCc1cn2cc(CNCC34CC(C3)C4)ccc2n1)c1cc(=O)n2ccccc2n1"
+
 # 3CTB/3HVL (tethered PXR LBD and SRC-1) from G142 to the end: the PXR challenge crystals' residues.
 PXR_CONSTRUCT = (
     "GLTEEQRMMIRELMDAQMKTFDTTFSHFKNFRLPGVLSSGCELPESLQAPSREEAAKWSQVRKDLCSLKVSLQLRGEDGS"
