@@ -24,6 +24,8 @@ from ligand_helpers import (
     HEME_CHARGED_SMILES,
     HEME_DATIVE_SMILES,
     HEME_PDB,
+    SF4_PDB,
+    SF4_SMILES,
     ACID_SMILES,
     INDOLE_SMILES,
     X00242_PDB,
@@ -570,3 +572,14 @@ def test_heme_as_separate_iron_ion_is_rejected():
 
     with pytest.raises(LigandMatchError, match="more than one molecule"):
         ligand_definition(smiles, names, elements, coords, None)
+
+
+def test_iron_sulfur_cluster_drops_the_distance_inferred_iron_iron_bonds():
+    atoms = ligand_atoms(SF4_PDB, res_id=56)
+    names, elements, coords = _inputs(atoms)
+
+    actual = ligand_definition(SF4_SMILES, names, elements, coords, None)
+
+    pairs = {frozenset((str(names[i]), str(names[j]))) for i, j, _ in actual.bonds.as_array()}
+    expected = {frozenset((f"FE{k}", f"S{j}")) for k in range(1, 5) for j in range(1, 5) if j != k}
+    assert pairs == expected

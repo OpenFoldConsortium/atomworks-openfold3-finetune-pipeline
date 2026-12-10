@@ -60,3 +60,9 @@ PDB).
 | file | content |
 |---|---|
 | `heme/101m.pdb` | chain A only, model 1, first altloc, heavy atoms only; protein, `HEM` A 155 and `NBN`; waters and sulfate dropped |
+
+## Iron-sulfur cluster (`fes/`)
+
+**Source.** PDB entry 1fdn (2[4Fe-4S] ferredoxin from *Clostridium acidurici*, CC0), downloaded
+from RCSB. `fes/1fdn_sf4.pdb` holds the eight `HETATM` lines of `SF4` A 56, verbatim. In the CCD's
+SF4, FE*k* is bonded to every S except S*k*.

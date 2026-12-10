@@ -35,6 +35,10 @@ HEME_DATIVE_SMILES = (
     "C=CC1=C(C)C2=Cc3c(C)c(CCC(=O)O)c4[n]3[Fe]35<-[N]6=C(C=c7c(C=C)c(C)c([n]73)=CC1=[N]->52)"
     "C(C)=C(CCC(=O)O)C6=C4"
 )
+# Fe4S4 cubane (SF4 A 56 of ferredoxin 1fdn): each Fe bonded to three S. Fe-Fe is 2.7-2.8 A,
+# under the Fe-Fe distance cutoff (3.4 A), so distances also bond every Fe pair.
+SF4_PDB = LIGAND_INPUTS / "fes" / "1fdn_sf4.pdb"
+SF4_SMILES = "S12[Fe]3S4[Fe]1S5[Fe]2S3[Fe]45"
 # The same heme with charge-separated single Fe-N bonds.
 HEME_CHARGED_SMILES = (
     "C=CC1=C(C)C2=Cc3c(C)c(CCC(=O)O)c4[n]3[Fe-2]35[n]6c(c(C)c(C=C)c6=CC6=[N+]3C(=C4)"
