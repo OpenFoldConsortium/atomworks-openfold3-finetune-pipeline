@@ -183,19 +183,23 @@ def _heavy_atom_mol(
     return mol
 
 
-def _bare_graph(mol: Chem.Mol) -> Chem.Mol:
-    """mol's heavy-atom graph: elements only, every bond single, no aromaticity or charge."""
-    graph = Chem.RWMol(mol)
-    for atom in graph.GetAtoms():
-        atom.SetIsAromatic(False)
+def _connectivity_query(template: Chem.Mol) -> Chem.Mol:
+    """The SMILES as a pattern of which atoms are bonded, for matching onto inferred bonds.
+
+    RDKit's substructure match with a molecule as the pattern requires equal bond types and
+    formal charges. Bonds inferred from distances are all single and their atoms are neutral,
+    so the SMILES' double, triple and aromatic bonds, and its charges, would never match.
+    Making every bond single and every atom neutral leaves only elements and connectivity to
+    compare; bond orders and charges are assigned from the SMILES afterwards.
+    """
+    query = Chem.RWMol(template)
+    for atom in query.GetAtoms():
         atom.SetFormalCharge(0)
-        atom.SetNoImplicit(True)
-        atom.SetNumExplicitHs(0)
-    for bond in graph.GetBonds():
+        atom.SetIsAromatic(False)
+    for bond in query.GetBonds():
         bond.SetBondType(Chem.BondType.SINGLE)
         bond.SetIsAromatic(False)
-    graph.UpdatePropertyCache(strict=False)
-    return graph.GetMol()
+    return query.GetMol()
 
 
 def _drop_bonds_not_in_template(mol: Chem.RWMol, template: Chem.Mol) -> list[tuple[int, int]]:
@@ -203,12 +207,18 @@ def _drop_bonds_not_in_template(mol: Chem.RWMol, template: Chem.Mol) -> list[tup
 
     Distances add a bond between atoms that sit closer than the bonding cutoff without being
     bonded, e.g. across a four-membered ring (bicyclo[1.1.1]pentane bridgeheads are ~1.85 A
-    apart, under the 1.98 A C-C cutoff). The SMILES graph is embedded in the inferred graph
-    over all atoms; of the embeddings, the one whose leftover bonds are longest is kept.
-    mol is left unchanged if the SMILES does not embed.
+    apart, under the 1.98 A C-C cutoff). Each match of the SMILES' connectivity onto the
+    inferred bonds (every atom matched, since the counts are equal) maps each SMILES bond to
+    an inferred bond; the inferred bonds left over are the extra ones. Symmetry can give
+    several matches; the one whose leftover bonds are longest is used. mol is left unchanged
+    if the SMILES does not match.
     """
-    matches = _bare_graph(mol).GetSubstructMatches(
-        _bare_graph(template), uniquify=False, useChirality=False, maxMatches=_MAX_EMBEDDINGS
+    mol.UpdatePropertyCache(strict=False)  # RDKit needs it before matching an unsanitized mol
+    matches = mol.GetSubstructMatches(
+        _connectivity_query(template),
+        uniquify=False,
+        useChirality=False,
+        maxMatches=_MAX_EMBEDDINGS,
     )
     if not matches:
         return []

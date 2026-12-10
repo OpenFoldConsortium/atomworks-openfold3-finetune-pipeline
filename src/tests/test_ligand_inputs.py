@@ -518,3 +518,18 @@ def test_other_kekule_structure_of_a_ring_gets_the_same_code(acid_definition):
     second = namer.name_for(flipped, ACID_SMILES)
 
     assert second == first
+
+
+@pytest.mark.parametrize("smiles", ["C[N+](=O)[O-]", "c1ccccc1C#N"])
+def test_connectivity_query_matches_single_neutral_inferred_bonds(smiles):
+    """Charged, double, triple and aromatic SMILES bonds match single bonds between neutral atoms."""
+    template = Chem.MolFromSmiles(smiles)
+    inferred = Chem.RWMol()
+    for atom in template.GetAtoms():
+        inferred.AddAtom(Chem.Atom(atom.GetAtomicNum()))
+    for bond in template.GetBonds():
+        inferred.AddBond(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(), Chem.BondType.SINGLE)
+    inferred.UpdatePropertyCache(strict=False)
+
+    assert not inferred.HasSubstructMatch(template)
+    assert inferred.HasSubstructMatch(ligand_inputs._connectivity_query(template))
