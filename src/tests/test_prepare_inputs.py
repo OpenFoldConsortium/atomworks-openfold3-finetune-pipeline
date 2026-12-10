@@ -39,6 +39,8 @@ from ligand_helpers import (
     ACID_SMILES,
     BCP_CIF,
     BCP_SMILES,
+    HEME_DATIVE_SMILES,
+    HEME_PDB,
     INDOLE_SMILES,
     PXR_CONSTRUCT,
     PXR_CONSTRUCTS,
@@ -734,3 +736,14 @@ def test_predicted_ligand_is_the_smiles_molecule(path, smiles, namer, ccd):
     assert actual.GetNumBonds() == expected.GetNumBonds()
     assert actual.HasSubstructMatch(expected)
     assert expected.HasSubstructMatch(actual)
+
+
+def test_finetune_prep_keeps_heme_dative_bonds(tmp_path, namer, ccd):
+    """OF3 builds the reference molecule with its Fe<-N dative bonds."""
+    row = LigandRow("101m", "HEM", HEME_DATIVE_SMILES, None)
+    prepared = prepare_structure(HEME_PDB, [row], namer, ccd, DEFAULT_RELEASE_DATE)
+
+    actual = _reference_smiles_by_chain(prepared, tmp_path, ccd)
+
+    expected = {"2": (prepared.ligand_codes["HEM"], Chem.CanonSmiles(HEME_DATIVE_SMILES))}
+    assert actual == expected

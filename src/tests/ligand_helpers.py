@@ -28,6 +28,19 @@ SQUARAMIDE_SMILES = "CC(Nc1c(NCCCCCC(=O)NO)c(=O)c1=O)C12CC3CC(CC(C3)C1)C2"
 BCP_CIF = PREDICTED / "p049807.cif"  # METTL3 + bicyclo[1.1.1]pentane: bridgeheads 1.71 A
 BCP_SMILES = "O=C(NCc1cn2cc(CNCC34CC(C3)C4)ccc2n1)c1cc(=O)n2ccccc2n1"
 
+# Myoglobin 101m chain A with its heme (HEM A 155); see PROVENANCE.md.
+HEME_PDB = LIGAND_INPUTS / "heme" / "101m.pdb"
+# Fe bonded to the four pyrrole N: two dative bonds, as RDKit writes the CCD's HEM graph.
+HEME_DATIVE_SMILES = (
+    "C=CC1=C(C)C2=Cc3c(C)c(CCC(=O)O)c4[n]3[Fe]35<-[N]6=C(C=c7c(C=C)c(C)c([n]73)=CC1=[N]->52)"
+    "C(C)=C(CCC(=O)O)C6=C4"
+)
+# The same heme with charge-separated single Fe-N bonds.
+HEME_CHARGED_SMILES = (
+    "C=CC1=C(C)C2=Cc3c(C)c(CCC(=O)O)c4[n]3[Fe-2]35[n]6c(c(C)c(C=C)c6=CC6=[N+]3C(=C4)"
+    "C(CCC(=O)O)=C6C)=CC1=[N+]25"
+)
+
 # 3CTB/3HVL (tethered PXR LBD and SRC-1) from G142 to the end: the PXR challenge crystals' residues.
 PXR_CONSTRUCT = (
     "GLTEEQRMMIRELMDAQMKTFDTTFSHFKNFRLPGVLSSGCELPESLQAPSREEAAKWSQVRKDLCSLKVSLQLRGEDGS"

@@ -21,6 +21,9 @@ from aw_of3_finetune.ligand_inputs import (
     unlisted_placeholders,
 )
 from ligand_helpers import (
+    HEME_CHARGED_SMILES,
+    HEME_DATIVE_SMILES,
+    HEME_PDB,
     ACID_SMILES,
     INDOLE_SMILES,
     X00242_PDB,
@@ -533,3 +536,37 @@ def test_connectivity_query_matches_single_neutral_inferred_bonds(smiles):
 
     assert not inferred.HasSubstructMatch(template)
     assert inferred.HasSubstructMatch(ligand_inputs._connectivity_query(template))
+
+
+def _heme_atoms() -> AtomArray:
+    return ligand_atoms(HEME_PDB, res_id=155)
+
+
+def test_heme_dative_bonds_are_kept_as_coordination_bonds():
+    names, elements, coords = _inputs(_heme_atoms())
+
+    actual = ligand_definition(HEME_DATIVE_SMILES, names, elements, coords, None)
+
+    iron = list(actual.atom_name).index("FE")
+    neighbours, types = actual.bonds.get_bonds(iron)
+    assert sorted(str(actual.atom_name[i]) for i in neighbours) == ["NA", "NB", "NC", "ND"]
+    assert sorted(BondType(t).name for t in types) == ["COORDINATION"] * 2 + ["SINGLE"] * 2
+
+
+def test_heme_with_charge_separated_iron_bonds_is_defined():
+    names, elements, coords = _inputs(_heme_atoms())
+
+    actual = ligand_definition(HEME_CHARGED_SMILES, names, elements, coords, None)
+
+    iron = list(actual.atom_name).index("FE")
+    assert actual.charge[iron] == -2
+    assert len(actual.bonds.get_bonds(iron)[0]) == 4
+
+
+def test_heme_as_separate_iron_ion_is_rejected():
+    """A multi-fragment SMILES is not matched onto one residue."""
+    names, elements, coords = _inputs(_heme_atoms())
+    smiles = "CC1=C(CCC(=O)O)C2=Cc3[n-]c(C=C4N=C(C=c5[n-]c(=CC1=N2)c(C)c5C=C)C(C)=C4C=C)c(C)c3CCC(=O)O.[Fe+2]"
+
+    with pytest.raises(LigandMatchError, match="more than one molecule"):
+        ligand_definition(smiles, names, elements, coords, None)

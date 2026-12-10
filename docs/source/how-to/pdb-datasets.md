@@ -36,7 +36,7 @@ x00242-1,LIG,OC(=O)CC=1C=C(Cl)C=C(Cl)C1,
 |---|---|---|
 | `structure_id` | Yes | The input file's name without its suffix |
 | `res_name` | Yes | The ligand's residue name in that file |
-| `smiles` | Yes | The ligand's chemistry |
+| `smiles` | Yes | The ligand's chemistry, as one molecule. Metal–ligand bonds can be written as dative bonds, for example `[Fe]<-[N]` in heme |
 | `restraint_cif` | No | A restraint CIF from eLBOW, GRADE or AceDRG. Only its bonds are used |
 
 The SMILES gives the ligand's bond orders, but `prepare-inputs` first needs to know which atoms are bonded. It takes these bonds from the first of:

@@ -49,3 +49,14 @@ has one protein chain A and one ligand `LIG0` with its bonds in `chem_comp_bond`
 |---|---|---|---|
 | `p021468.cif` | HDAC8 (UniProt Q9BY41) | `CC(Nc1c(NCCCCCC(=O)NO)c(=O)c1=O)C12CC3CC(CC(C3)C1)C2` (CHEMBL4244764) | both squaramide 4-ring diagonals, 1.89 and 1.95 Å |
 | `p049807.cif` | METTL3 (UniProt Q86U44) | `O=C(NCc1cn2cc(CNCC34CC(C3)C4)ccc2n1)c1cc(=O)n2ccccc2n1` (CHEMBL5406441) | bicyclo[1.1.1]pentane bridgeheads, 1.71 Å |
+
+## Heme (`heme/`)
+
+**Source.** PDB entry 101m (sperm whale myoglobin with heme, CC0), taken from atomworks'
+test file `tests/data/io/101m_arginine_nh1nh2_swapped.cif`. In that file the NH1/NH2 names of
+Arg 45 and Arg 118 are swapped on purpose; they are swapped back here (NH1 cis to CD, as in the
+PDB).
+
+| file | content |
+|---|---|
+| `heme/101m.pdb` | chain A only, model 1, first altloc, heavy atoms only; protein, `HEM` A 155 and `NBN`; waters and sulfate dropped |

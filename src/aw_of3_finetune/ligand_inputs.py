@@ -16,7 +16,7 @@ import numpy as np
 from biotite.structure import AtomArray, BondList, BondType, filter_amino_acids, filter_nucleotides
 from biotite.structure.io.pdbx import CIFBlock, CIFFile
 from rdkit import Chem
-from rdkit.Chem import AllChem, rdDetermineBonds
+from rdkit.Chem import rdDetermineBonds
 
 REQUIRED_TABLE_COLUMNS = ("structure_id", "res_name", "smiles")
 PLACEHOLDER_RES_NAME = "LIG"
@@ -36,6 +36,7 @@ _BOND_TYPES = {
     (Chem.BondType.TRIPLE, False): BondType.TRIPLE,
     (Chem.BondType.SINGLE, True): BondType.AROMATIC_SINGLE,
     (Chem.BondType.DOUBLE, True): BondType.AROMATIC_DOUBLE,
+    (Chem.BondType.DATIVE, False): BondType.COORDINATION,
 }
 
 # Kekule-independent bond type for the definition key.
@@ -316,18 +317,26 @@ def ligand_definition(
             f"SMILES {smiles!r} does not match: it has {template.GetNumBonds()} bonds, "
             f"the ligand's connectivity has {mol.GetNumBonds()}"
         )
+    # Copy the SMILES' bond types and charges onto the input atoms through a match of its
+    # connectivity. Unlike AssignBondOrdersFromTemplate this keeps dative (metal) bonds.
+    match = mol.GetSubstructMatch(_connectivity_query(template), useChirality=False)
+    if not match:
+        raise LigandMatchError(f"SMILES {smiles!r} does not match the ligand's connectivity")
+    kekule = Chem.Mol(template)
     try:
-        assigned = AllChem.AssignBondOrdersFromTemplate(template, mol)
-        Chem.Kekulize(assigned, clearAromaticFlags=False)
-    except Exception as error:  # RDKit raises ValueError or sanitization errors
-        raise LigandMatchError(f"SMILES {smiles!r} does not match the ligand: {error}") from error
-
+        Chem.Kekulize(kekule, clearAromaticFlags=False)
+    except Exception as error:  # RDKit raises KekulizeException
+        raise LigandMatchError(f"SMILES {smiles!r} cannot be kekulized: {error}") from error
     bonds = []
-    for bond in assigned.GetBonds():
+    for bond in kekule.GetBonds():
         key = (bond.GetBondType(), bond.GetIsAromatic())
         if key not in _BOND_TYPES:
             raise LigandMatchError(f"SMILES {smiles!r}: unsupported bond type {key}")
-        bonds.append((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(), _BOND_TYPES[key]))
+        i, j = match[bond.GetBeginAtomIdx()], match[bond.GetEndAtomIdx()]
+        bonds.append((i, j, _BOND_TYPES[key]))
+    charges = np.zeros(len(heavy), dtype=int)
+    for atom in kekule.GetAtoms():
+        charges[match[atom.GetIdx()]] = atom.GetFormalCharge()
 
     atoms = AtomArray(len(heavy))
     atoms.coord = heavy_coords
@@ -335,7 +344,7 @@ def ligand_definition(
     atoms.element = heavy_elements
     atoms.res_name[:] = PLACEHOLDER_RES_NAME
     atoms.hetero[:] = True
-    atoms.set_annotation("charge", [atom.GetFormalCharge() for atom in assigned.GetAtoms()])
+    atoms.set_annotation("charge", charges)
     atoms.set_annotation("leaving_atom_flag", np.zeros(len(heavy), dtype=bool))
     atoms.bonds = BondList(len(heavy), np.array(bonds, dtype=np.int64).reshape(-1, 3))
     return atoms
