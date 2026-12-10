@@ -500,3 +500,21 @@ def test_bond_missing_from_the_geometry_is_still_an_error(acid_atoms):
 
     with pytest.raises(LigandMatchError, match="bonds"):
         ligand_definition(ACID_SMILES, names, elements, stretched, None)
+
+
+def test_other_kekule_structure_of_a_ring_gets_the_same_code(acid_definition):
+    """Which ring bonds are double depends on RDKit's atom matching, not on the molecule."""
+    namer = LigandNamer(ccd_codes=frozenset())
+    flipped = acid_definition.copy()
+    bonds = flipped.bonds.as_array().copy()
+    swap = {BondType.AROMATIC_SINGLE: BondType.AROMATIC_DOUBLE,
+            BondType.AROMATIC_DOUBLE: BondType.AROMATIC_SINGLE}
+    for row in bonds:
+        row[2] = swap.get(BondType(row[2]), row[2])
+    flipped.bonds = BondList(flipped.array_length(), bonds)
+    assert definition_smiles(flipped) == definition_smiles(acid_definition)
+
+    first = namer.name_for(acid_definition, ACID_SMILES)
+    second = namer.name_for(flipped, ACID_SMILES)
+
+    assert second == first

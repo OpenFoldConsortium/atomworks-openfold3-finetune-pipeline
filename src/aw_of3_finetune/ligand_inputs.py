@@ -38,6 +38,12 @@ _BOND_TYPES = {
     (Chem.BondType.DOUBLE, True): BondType.AROMATIC_DOUBLE,
 }
 
+# Kekule-independent bond type for the definition key.
+_KEY_BOND_TYPE = {
+    BondType.AROMATIC_SINGLE: BondType.AROMATIC,
+    BondType.AROMATIC_DOUBLE: BondType.AROMATIC,
+}
+
 
 class LigandRow(NamedTuple):
     """One ligand-table row: a residue name in one structure and its chemistry."""
@@ -347,11 +353,15 @@ def _code_from_number(number: int) -> str:
 
 
 def _definition_key(definition: AtomArray, smiles: str) -> tuple:
-    """Canonical SMILES, atom names, charges and named bonds: what makes two definitions equal."""
+    """Canonical SMILES, atom names, charges and named bonds: what makes two definitions equal.
+
+    Aromatic bonds count as one type, so the two Kekule structures of a ring (which depend on
+    the order RDKit happened to match atoms in) give the same key.
+    """
     names = [str(name) for name in definition.atom_name]
     charges = tuple(int(c) for c in definition.charge)
     bonds = sorted(
-        (*sorted((names[i], names[j])), int(order))
+        (*sorted((names[i], names[j])), int(_KEY_BOND_TYPE.get(BondType(order), order)))
         for i, j, order in definition.bonds.as_array()
     )
     return (Chem.CanonSmiles(smiles), tuple(names), charges, tuple(bonds))
