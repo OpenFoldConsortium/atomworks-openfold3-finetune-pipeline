@@ -14,6 +14,7 @@ from biotite.structure.io.pdbx import CIFFile
 from openfold3.core.data.io.structure.cif import parse_mmcif
 from openfold3.core.data.primitives.structure.component import mol_from_atomarray
 from rdkit import Chem
+from rdkit.Chem import rdDetermineBonds
 
 from aw_of3_finetune.ligand_inputs import (
     LigandMatchError,
@@ -605,12 +606,17 @@ def _forced_crowded_acid_cif(tmp_path: Path, with_bonds: bool) -> Path:
     return path
 
 
-def test_forced_crowded_pose_without_input_bonds_fails_the_bond_count(tmp_path, namer, ccd):
+def test_forced_crowded_pose_without_input_bonds_drops_the_extra_bond(tmp_path, namer, ccd):
+    """Distances bond CL1 to C6; that bond is not in the SMILES, so it is dropped."""
     path = _forced_crowded_acid_cif(tmp_path, with_bonds=False)
     row = LigandRow("x00242-1", "LIG", ACID_SMILES, None)
 
-    with pytest.raises(LigandMatchError, match="bonds"):
-        prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE, PXR_CONSTRUCTS)
+    prepared = prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE, PXR_CONSTRUCTS)
+
+    written = _written_ligand_mol(_block(prepared.cif_text), prepared.ligand_codes["LIG"])
+    actual = set(bonds_by_name(written))
+    expected = {frozenset(pair) for pair in read_restraint_bonds(X00242_RESTRAINT, "LIG")}
+    assert actual == expected
 
 
 def test_input_chem_comp_bond_is_used_over_the_geometry(tmp_path, namer, ccd):
@@ -632,14 +638,40 @@ _PREDICTED = [
 ]
 
 
-@pytest.mark.parametrize(("path", "smiles"), _PREDICTED)
-def test_predicted_ligand_geometry_alone_adds_a_bond(path, smiles):
-    """The OF3 pose puts 4-ring diagonal atoms under the C-C bonding cutoff (1.976 A)."""
+def _predicted_ligand(path: Path) -> struc.AtomArray:
     atoms = pdbx.get_structure(CIFFile.read(path), model=1)
-    ligand = atoms[atoms.res_name == "LIG0"]
+    return atoms[atoms.res_name == "LIG0"]
 
-    with pytest.raises(LigandMatchError, match="bonds"):
-        ligand_definition(smiles, list(ligand.atom_name), list(ligand.element), ligand.coord, None)
+
+@pytest.mark.parametrize(("path", "smiles"), _PREDICTED)
+def test_predicted_ligand_distances_infer_a_bond_the_smiles_lacks(path, smiles):
+    """The OF3 pose puts 4-ring diagonal atoms under the C-C bonding cutoff (1.976 A)."""
+    ligand = _predicted_ligand(path)
+    mol = Chem.RWMol()
+    for element in ligand.element:
+        mol.AddAtom(Chem.Atom(element.capitalize()))
+    conformer = Chem.Conformer(len(ligand))
+    for i, xyz in enumerate(ligand.coord):
+        conformer.SetAtomPosition(i, [float(v) for v in xyz])
+    mol.AddConformer(conformer, assignId=True)
+    rdDetermineBonds.DetermineConnectivity(mol)
+
+    assert mol.GetNumBonds() > Chem.MolFromSmiles(smiles).GetNumBonds()
+
+
+@pytest.mark.parametrize(("path", "smiles"), _PREDICTED)
+def test_predicted_ligand_from_geometry_alone_drops_the_extra_bonds(path, smiles):
+    """Without the file's bonds, the result still has exactly the file's bonds."""
+    ligand = _predicted_ligand(path)
+
+    definition = ligand_definition(
+        smiles, list(ligand.atom_name), list(ligand.element), ligand.coord, None
+    )
+
+    names = definition.atom_name
+    actual = {frozenset((str(names[i]), str(names[j]))) for i, j, _ in definition.bonds.as_array()}
+    expected = set(bonds_by_name(_input_ligand_mol(path)))
+    assert actual == expected
 
 
 def _input_ligand_mol(path: Path) -> Chem.Mol:

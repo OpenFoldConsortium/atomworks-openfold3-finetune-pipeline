@@ -45,7 +45,7 @@ The SMILES gives the ligand's bond orders, but `prepare-inputs` first needs to k
 2. The input file's own `chem_comp_bond` rows for the ligand, if it is an mmCIF that has them. Structure predictors such as OpenFold3 write these for their ligands.
 3. The distances between the ligand's atoms.
 
-Distances can add a bond that is not there, when two atoms sit unusually close together. This happens in strained rings such as bicyclo[1.1.1]pentane and cyclobutane, and in predicted poses with distorted geometry. The ligand then has more bonds than its SMILES, and the structure is dropped with a `LigandMatchError`. To avoid this, give a restraint CIF, or use mmCIF inputs that carry `chem_comp_bond`.
+Distances can add a bond that is not there, when two atoms sit unusually close together. This happens in strained rings such as bicyclo[1.1.1]pentane and cyclobutane, and in predicted poses with distorted geometry. `prepare-inputs` drops any distance-inferred bond that the SMILES does not have, and logs which ones it dropped. A bond that the SMILES needs but the distances do not give, or an extra bond in a restraint CIF or `chem_comp_bond`, is still an error, and the structure is dropped with a `LigandMatchError`.
 
 ## 3. Write a construct file
 

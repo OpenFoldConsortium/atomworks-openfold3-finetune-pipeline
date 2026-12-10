@@ -1,12 +1,14 @@
 """Ligand definitions for in-house structures: bond orders from a SMILES, atom names from the input.
 
 The SMILES is the only source of bond orders. Connectivity comes from a restraint CIF, else
-from the input mmCIF's own chem_comp_bond rows, else from the geometry. A SMILES that cannot
-be matched onto the atoms is an error, never a fallback.
+from the input mmCIF's own chem_comp_bond rows, else from the geometry, minus any
+geometry-inferred bond the SMILES does not have. A SMILES that cannot be matched onto the
+atoms is an error, never a fallback.
 """
 
 import csv
 import hashlib
+import logging
 from pathlib import Path
 from typing import NamedTuple
 
@@ -23,6 +25,9 @@ _HYDROGENS = {"H", "D"}
 _WATERS = {"HOH", "DOD", "WAT"}
 _BASE36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _CODE_SPACE = 36**4
+_MAX_EMBEDDINGS = 10_000
+
+_LOGGER = logging.getLogger(__name__)
 
 # (RDKit Kekulé order, aromatic flag) -> biotite bond type.
 _BOND_TYPES = {
@@ -172,6 +177,55 @@ def _heavy_atom_mol(
     return mol
 
 
+def _bare_graph(mol: Chem.Mol) -> Chem.Mol:
+    """mol's heavy-atom graph: elements only, every bond single, no aromaticity or charge."""
+    graph = Chem.RWMol(mol)
+    for atom in graph.GetAtoms():
+        atom.SetIsAromatic(False)
+        atom.SetFormalCharge(0)
+        atom.SetNoImplicit(True)
+        atom.SetNumExplicitHs(0)
+    for bond in graph.GetBonds():
+        bond.SetBondType(Chem.BondType.SINGLE)
+        bond.SetIsAromatic(False)
+    graph.UpdatePropertyCache(strict=False)
+    return graph.GetMol()
+
+
+def _drop_bonds_not_in_template(mol: Chem.RWMol, template: Chem.Mol) -> list[tuple[int, int]]:
+    """Remove geometry-inferred bonds the SMILES does not have; return the removed (i, j).
+
+    Distances add a bond between atoms that sit closer than the bonding cutoff without being
+    bonded, e.g. across a four-membered ring (bicyclo[1.1.1]pentane bridgeheads are ~1.85 A
+    apart, under the 1.98 A C-C cutoff). The SMILES graph is embedded in the inferred graph
+    over all atoms; of the embeddings, the one whose leftover bonds are longest is kept.
+    mol is left unchanged if the SMILES does not embed.
+    """
+    matches = _bare_graph(mol).GetSubstructMatches(
+        _bare_graph(template), uniquify=False, useChirality=False, maxMatches=_MAX_EMBEDDINGS
+    )
+    if not matches:
+        return []
+    positions = mol.GetConformer().GetPositions()
+    inferred = {frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())) for b in mol.GetBonds()}
+
+    def extra(match: tuple[int, ...]) -> set[frozenset[int]]:
+        kept = {
+            frozenset((match[b.GetBeginAtomIdx()], match[b.GetEndAtomIdx()]))
+            for b in template.GetBonds()
+        }
+        return inferred - kept
+
+    def length(pairs: set[frozenset[int]]) -> float:
+        return sum(float(np.linalg.norm(np.subtract(*positions[sorted(p)]))) for p in pairs)
+
+    dropped = max((extra(match) for match in matches), key=length)
+    for pair in dropped:
+        i, j = sorted(pair)
+        mol.RemoveBond(i, j)
+    return [tuple(sorted(pair)) for pair in dropped]
+
+
 def ligand_definition(
     smiles: str,
     atom_names: list[str],
@@ -182,7 +236,9 @@ def ligand_definition(
     """Assign the SMILES' bond orders and charges onto the input's heavy atoms by template match.
 
     Hydrogens in the input are ignored. Connectivity comes from restraint_bonds when given,
-    else from the geometry.
+    else from the geometry. Geometry can infer extra bonds between close, unbonded atoms;
+    those the SMILES does not have are dropped (logged at INFO). A bond the SMILES needs but
+    the geometry or restraint_bonds lack is still an error.
 
     Args:
         smiles: The ligand's chemistry; one molecule.
@@ -230,6 +286,15 @@ def ligand_definition(
         mol = _heavy_atom_mol(heavy_elements, heavy_coords, bond_indices)
     except Exception as error:  # RDKit raises RuntimeError for bad elements or bonds
         raise LigandMatchError(f"cannot build the ligand's molecule: {error}") from error
+    if bond_indices is None and mol.GetNumBonds() > template.GetNumBonds():
+        dropped = _drop_bonds_not_in_template(mol, template)
+        if dropped:
+            _LOGGER.info(
+                "ignored %d distance-inferred bond(s) not in SMILES %r: %s",
+                len(dropped),
+                smiles,
+                ", ".join(f"{heavy_names[i]}-{heavy_names[j]}" for i, j in dropped),
+            )
     if mol.GetNumBonds() != template.GetNumBonds():
         raise LigandMatchError(
             f"SMILES {smiles!r} does not match: it has {template.GetNumBonds()} bonds, "

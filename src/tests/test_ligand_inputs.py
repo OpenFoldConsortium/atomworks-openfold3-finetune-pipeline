@@ -482,3 +482,21 @@ def test_input_bonds_for_an_absent_component_are_none():
 
     assert ligand_inputs.read_input_bonds(block, "LIG") is None
     assert ligand_inputs.read_input_bonds(CIFBlock(), "LIG") is None
+
+
+def test_extra_restraint_bond_is_still_an_error(acid_atoms):
+    """Only distance-inferred bonds are dropped; a bond the user supplied is trusted."""
+    names, elements, coords = _inputs(acid_atoms)
+    restraint_bonds = [*read_restraint_bonds(X00242_RESTRAINT, "LIG"), ("CL1", "CL2")]
+
+    with pytest.raises(LigandMatchError, match="bonds"):
+        ligand_definition(ACID_SMILES, names, elements, coords, restraint_bonds)
+
+
+def test_bond_missing_from_the_geometry_is_still_an_error(acid_atoms):
+    names, elements, coords = _inputs(acid_atoms)
+    stretched = coords.copy()
+    stretched[names.index("CL1")] += 5.0  # pull CL1 far from its ring carbon
+
+    with pytest.raises(LigandMatchError, match="bonds"):
+        ligand_definition(ACID_SMILES, names, elements, stretched, None)
