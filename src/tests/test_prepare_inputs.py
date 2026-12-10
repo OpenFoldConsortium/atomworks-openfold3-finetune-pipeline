@@ -14,8 +14,16 @@ from biotite.structure.io.pdbx import CIFFile
 from openfold3.core.data.io.structure.cif import parse_mmcif
 from openfold3.core.data.primitives.structure.component import mol_from_atomarray
 from rdkit import Chem
+from rdkit.Chem import rdDetermineBonds
 
-from aw_of3_finetune.ligand_inputs import LigandMatchError, LigandNamer, LigandRow, ccd_codes
+from aw_of3_finetune.ligand_inputs import (
+    LigandMatchError,
+    LigandNamer,
+    LigandRow,
+    ccd_codes,
+    ligand_definition,
+    read_restraint_bonds,
+)
 from aw_of3_finetune.parsing import parse_structure
 from aw_of3_finetune.pipeline import _read_release_date, _read_resolution
 from aw_of3_finetune.prepare_inputs import (
@@ -29,16 +37,24 @@ from aw_of3_finetune.validate.check_ids import ATOMS_MATCH_SOURCE, DATASET_LOADS
 from ligand_helpers import (
     ACID_ATOM_NAMES,
     ACID_SMILES,
+    BCP_CIF,
+    BCP_SMILES,
+    HEME_DATIVE_SMILES,
+    HEME_PDB,
     INDOLE_SMILES,
     PXR_CONSTRUCT,
     PXR_CONSTRUCTS,
+    SQUARAMIDE_CIF,
+    SQUARAMIDE_SMILES,
     X00242_DEPOSITED_H_PDB,
     X00242_PDB,
     X00242_RESTRAINT,
     X00358_ALTLOC_PDB,
     X00358_PDB,
     X00358_RESTRAINT,
+    bonds_by_name,
     definition_smiles_from_block,
+    named_bond_mol,
     reference_smiles_by_chain,
 )
 from validate_helpers import build_dataset, context
@@ -551,3 +567,183 @@ def test_prepared_pdb_loads_through_of3(tmp_path, namer, ccd, ccd_path):
     final = CIFFile.read(built.output_dir / "cleaned_structures" / "x00242-1.cif").block
     actual_sequence = final["entity_poly"]["pdbx_seq_one_letter_code_can"].as_array(str)[0].replace("\n", "")
     assert actual_sequence == PXR_CONSTRUCT
+
+
+def _forced_crowded_acid_cif(tmp_path: Path, with_bonds: bool) -> Path:
+    """x00242-1 as an mmCIF, deliberately perturbed so two unbonded ligand atoms are 1.6 A apart.
+
+    Structure predictors can do this, e.g. across a bicyclo[1.1.1]pentane; geometry then
+    infers a bond the SMILES does not have. With with_bonds, the file carries the ligand's
+    chem_comp_bond rows (and no chem_comp_atom), as OF3/AF3 outputs do.
+    """
+    atoms = PDBFile.read(X00242_PDB).get_structure(model=1)
+    ligand = np.flatnonzero(atoms.res_name == "LIG")
+    names = [str(name) for name in atoms.atom_name[ligand]]
+    by_name = dict(zip(names, ligand, strict=True))
+    bonds = read_restraint_bonds(X00242_RESTRAINT, "LIG")
+    bonded = {frozenset(pair) for pair in bonds}
+    # Move CL1 to 1.6 A from the nearest ligand atom it is not bonded to.
+    moved = by_name["CL1"]
+    others = [n for n in names if n != "CL1" and frozenset(("CL1", n)) not in bonded]
+    target = min(others, key=lambda n: np.linalg.norm(atoms.coord[by_name[n]] - atoms.coord[moved]))
+    direction = atoms.coord[moved] - atoms.coord[by_name[target]]
+    atoms.coord[moved] = atoms.coord[by_name[target]] + 1.6 * direction / np.linalg.norm(direction)
+
+    cif = CIFFile()
+    pdbx.set_structure(cif, atoms, data_block="x00242-1")
+    if with_bonds:
+        cif.block["chem_comp_bond"] = pdbx.CIFCategory(
+            {
+                "comp_id": ["LIG"] * len(bonds),
+                "atom_id_1": [a for a, _ in bonds],
+                "atom_id_2": [b for _, b in bonds],
+                "value_order": ["SING"] * len(bonds),
+                "pdbx_aromatic_flag": ["N"] * len(bonds),
+                "pdbx_stereo_config": ["N"] * len(bonds),
+            }
+        )
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "x00242-1.cif"
+    cif.write(path)
+    return path
+
+
+def test_forced_crowded_pose_without_input_bonds_drops_the_extra_bond(tmp_path, namer, ccd):
+    """Distances bond CL1 to C6; that bond is not in the SMILES, so it is dropped."""
+    path = _forced_crowded_acid_cif(tmp_path, with_bonds=False)
+    row = LigandRow("x00242-1", "LIG", ACID_SMILES, None)
+
+    prepared = prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE, PXR_CONSTRUCTS)
+
+    written = _written_ligand_mol(_block(prepared.cif_text), prepared.ligand_codes["LIG"])
+    actual = set(bonds_by_name(written))
+    expected = {frozenset(pair) for pair in read_restraint_bonds(X00242_RESTRAINT, "LIG")}
+    assert actual == expected
+
+
+def test_input_chem_comp_bond_is_used_over_the_geometry(tmp_path, namer, ccd):
+    path = _forced_crowded_acid_cif(tmp_path, with_bonds=True)
+    row = LigandRow("x00242-1", "LIG", ACID_SMILES, None)
+
+    prepared = prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE, PXR_CONSTRUCTS)
+
+    written = _written_ligand_mol(_block(prepared.cif_text), prepared.ligand_codes["LIG"])
+    actual = set(bonds_by_name(written))
+    expected = {frozenset(pair) for pair in read_restraint_bonds(X00242_RESTRAINT, "LIG")}
+    assert actual == expected
+    assert written.HasSubstructMatch(Chem.MolFromSmiles(ACID_SMILES))
+
+
+_PREDICTED = [
+    pytest.param(SQUARAMIDE_CIF, SQUARAMIDE_SMILES, id="p021468-squaramide"),
+    pytest.param(BCP_CIF, BCP_SMILES, id="p049807-bicyclopentane"),
+]
+
+
+def _predicted_ligand(path: Path) -> struc.AtomArray:
+    atoms = pdbx.get_structure(CIFFile.read(path), model=1)
+    return atoms[atoms.res_name == "LIG0"]
+
+
+@pytest.mark.parametrize(("path", "smiles"), _PREDICTED)
+def test_predicted_ligand_distances_infer_a_bond_the_smiles_lacks(path, smiles):
+    """The OF3 pose puts 4-ring diagonal atoms under the C-C bonding cutoff (1.976 A)."""
+    ligand = _predicted_ligand(path)
+    mol = Chem.RWMol()
+    for element in ligand.element:
+        mol.AddAtom(Chem.Atom(element.capitalize()))
+    conformer = Chem.Conformer(len(ligand))
+    for i, xyz in enumerate(ligand.coord):
+        conformer.SetAtomPosition(i, [float(v) for v in xyz])
+    mol.AddConformer(conformer, assignId=True)
+    rdDetermineBonds.DetermineConnectivity(mol)
+
+    assert mol.GetNumBonds() > Chem.MolFromSmiles(smiles).GetNumBonds()
+
+
+@pytest.mark.parametrize(("path", "smiles"), _PREDICTED)
+def test_predicted_ligand_from_geometry_alone_drops_the_extra_bonds(path, smiles):
+    """Without the file's bonds, the result still has exactly the file's bonds."""
+    ligand = _predicted_ligand(path)
+
+    definition = ligand_definition(
+        smiles, list(ligand.atom_name), list(ligand.element), ligand.coord, None
+    )
+
+    names = definition.atom_name
+    actual = {frozenset((str(names[i]), str(names[j]))) for i, j, _ in definition.bonds.as_array()}
+    expected = set(bonds_by_name(_input_ligand_mol(path)))
+    assert actual == expected
+
+
+def _input_ligand_mol(path: Path) -> Chem.Mol:
+    """LIG0 as the input file gives it: atoms from atom_site, bonds from chem_comp_bond."""
+    cif = CIFFile.read(path)
+    atoms = pdbx.get_structure(cif, model=1)
+    ligand = atoms[atoms.res_name == "LIG0"]
+    bond_cat = cif.block["chem_comp_bond"]
+    rows = zip(
+        bond_cat["comp_id"].as_array(),
+        bond_cat["atom_id_1"].as_array(),
+        bond_cat["atom_id_2"].as_array(),
+        bond_cat["value_order"].as_array(),
+        strict=True,
+    )
+    bonds = [(a, b, order) for comp_id, a, b, order in rows if comp_id == "LIG0"]
+    charges = [0] * len(ligand)
+    return named_bond_mol(list(ligand.atom_name), list(ligand.element), charges, bonds)
+
+
+def _written_ligand_mol(block: pdbx.CIFBlock, code: str) -> Chem.Mol:
+    """The ligand as prepare-inputs defines it: chem_comp_atom and chem_comp_bond rows for code."""
+    atom_cat, bond_cat = block["chem_comp_atom"], block["chem_comp_bond"]
+    is_atom = atom_cat["comp_id"].as_array() == code
+    is_bond = bond_cat["comp_id"].as_array() == code
+    bonds = zip(
+        bond_cat["atom_id_1"].as_array()[is_bond],
+        bond_cat["atom_id_2"].as_array()[is_bond],
+        bond_cat["value_order"].as_array()[is_bond],
+        strict=True,
+    )
+    return named_bond_mol(
+        list(atom_cat["atom_id"].as_array()[is_atom]),
+        list(atom_cat["type_symbol"].as_array()[is_atom]),
+        list(atom_cat["charge"].as_array(int, masked_value=0)[is_atom]),
+        list(bonds),
+    )
+
+
+@pytest.mark.parametrize(("path", "smiles"), _PREDICTED)
+def test_predicted_ligand_keeps_the_input_files_bonds_atom_for_atom(path, smiles, namer, ccd):
+    row = LigandRow(path.stem, "LIG0", smiles, None)
+
+    prepared = prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE)
+
+    actual = bonds_by_name(_written_ligand_mol(_block(prepared.cif_text), prepared.ligand_codes["LIG0"]))
+    expected = bonds_by_name(_input_ligand_mol(path))
+    assert actual == expected
+
+
+@pytest.mark.parametrize(("path", "smiles"), _PREDICTED)
+def test_predicted_ligand_is_the_smiles_molecule(path, smiles, namer, ccd):
+    """Same molecule as the SMILES: equal bond count and a substructure match each way."""
+    row = LigandRow(path.stem, "LIG0", smiles, None)
+
+    prepared = prepare_structure(path, [row], namer, ccd, DEFAULT_RELEASE_DATE)
+
+    actual = _written_ligand_mol(_block(prepared.cif_text), prepared.ligand_codes["LIG0"])
+    expected = Chem.MolFromSmiles(smiles)
+    assert actual.GetNumBonds() == expected.GetNumBonds()
+    assert actual.HasSubstructMatch(expected)
+    assert expected.HasSubstructMatch(actual)
+
+
+def test_finetune_prep_keeps_heme_dative_bonds(tmp_path, namer, ccd):
+    """OF3 builds the reference molecule with its Fe<-N dative bonds."""
+    row = LigandRow("101m", "HEM", HEME_DATIVE_SMILES, None)
+    prepared = prepare_structure(HEME_PDB, [row], namer, ccd, DEFAULT_RELEASE_DATE)
+
+    actual = _reference_smiles_by_chain(prepared, tmp_path, ccd)
+
+    expected = {"2": (prepared.ligand_codes["HEM"], Chem.CanonSmiles(HEME_DATIVE_SMILES))}
+    assert actual == expected

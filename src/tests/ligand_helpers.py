@@ -20,6 +20,31 @@ X00358_RESTRAINT = LIGAND_INPUTS / "x00358-1" / "DSI_1_F19.cif"
 X00358_WITH_H_PDB = LIGAND_INPUTS / "x00358-1" / "x00358-1_with_h.pdb"
 X00358_ALTLOC_PDB = LIGAND_INPUTS / "x00358-1" / "x00358-1_altloc.pdb"
 
+# OpenFold3 predictions whose ligand LIG0 has a four-membered ring with its diagonal atoms
+# under the distance-bonding cutoff; their chem_comp_bond rows give the right bonds.
+PREDICTED = LIGAND_INPUTS / "predicted"
+SQUARAMIDE_CIF = PREDICTED / "p021468.cif"  # HDAC8 + squaramide: two 4-ring diagonals, 1.89/1.95 A
+SQUARAMIDE_SMILES = "CC(Nc1c(NCCCCCC(=O)NO)c(=O)c1=O)C12CC3CC(CC(C3)C1)C2"
+BCP_CIF = PREDICTED / "p049807.cif"  # METTL3 + bicyclo[1.1.1]pentane: bridgeheads 1.71 A
+BCP_SMILES = "O=C(NCc1cn2cc(CNCC34CC(C3)C4)ccc2n1)c1cc(=O)n2ccccc2n1"
+
+# Myoglobin 101m chain A with its heme (HEM A 155); see PROVENANCE.md.
+HEME_PDB = LIGAND_INPUTS / "heme" / "101m.pdb"
+# Fe bonded to the four pyrrole N: two dative bonds, as RDKit writes the CCD's HEM graph.
+HEME_DATIVE_SMILES = (
+    "C=CC1=C(C)C2=Cc3c(C)c(CCC(=O)O)c4[n]3[Fe]35<-[N]6=C(C=c7c(C=C)c(C)c([n]73)=CC1=[N]->52)"
+    "C(C)=C(CCC(=O)O)C6=C4"
+)
+# Fe4S4 cubane (SF4 A 56 of ferredoxin 1fdn): each Fe bonded to three S. Fe-Fe is 2.7-2.8 A,
+# under the Fe-Fe distance cutoff (3.4 A), so distances also bond every Fe pair.
+SF4_PDB = LIGAND_INPUTS / "fes" / "1fdn_sf4.pdb"
+SF4_SMILES = "S12[Fe]3S4[Fe]1S5[Fe]2S3[Fe]45"
+# The same heme with charge-separated single Fe-N bonds.
+HEME_CHARGED_SMILES = (
+    "C=CC1=C(C)C2=Cc3c(C)c(CCC(=O)O)c4[n]3[Fe-2]35[n]6c(c(C)c(C=C)c6=CC6=[N+]3C(=C4)"
+    "C(CCC(=O)O)=C6C)=CC1=[N+]25"
+)
+
 # 3CTB/3HVL (tethered PXR LBD and SRC-1) from G142 to the end: the PXR challenge crystals' residues.
 PXR_CONSTRUCT = (
     "GLTEEQRMMIRELMDAQMKTFDTTFSHFKNFRLPGVLSSGCELPESLQAPSREEAAKWSQVRKDLCSLKVSLQLRGEDGS"
@@ -129,6 +154,47 @@ def definition_smiles_from_block(block: CIFBlock, code: str) -> str:
         if comp_id == code and name_1 in index and name_2 in index:
             bonds.append((index[name_1], index[name_2], _CIF_ORDER[order.upper()]))
     return _canonical_smiles(list(elements[heavy]), list(charges[heavy]), bonds)
+
+
+def named_bond_mol(
+    names: list[str],
+    elements: list[str],
+    charges: list[int],
+    bonds: list[tuple[str, str, str]],
+) -> Chem.Mol:
+    """A sanitized heavy-atom molecule whose atoms carry their input name as the "name" prop.
+
+    Args:
+        names: Atom names; hydrogens may be included and are dropped.
+        elements: Elements, same order.
+        charges: Formal charges, same order.
+        bonds: (name, name, CIF value_order) rows; rows naming a dropped atom are skipped.
+
+    Returns:
+        The molecule, aromaticity perceived by RDKit.
+    """
+    mol = Chem.RWMol()
+    index = {}
+    for name, element, charge in zip(names, elements, charges, strict=True):
+        if element.upper() in ("H", "D"):
+            continue
+        atom = Chem.Atom(element.capitalize())
+        atom.SetFormalCharge(int(charge))
+        atom.SetProp("name", str(name))
+        index[str(name)] = mol.AddAtom(atom)
+    for name_1, name_2, order in bonds:
+        if name_1 in index and name_2 in index:
+            mol.AddBond(index[name_1], index[name_2], _CIF_ORDER[order.upper()])
+    Chem.SanitizeMol(mol)
+    return mol.GetMol()
+
+
+def bonds_by_name(mol: Chem.Mol) -> dict[frozenset[str], Chem.BondType]:
+    """{frozenset of the two atom names: RDKit bond type after aromaticity perception}."""
+    return {
+        frozenset((b.GetBeginAtom().GetProp("name"), b.GetEndAtom().GetProp("name"))): b.GetBondType()
+        for b in mol.GetBonds()
+    }
 
 
 def reference_smiles_by_chain(

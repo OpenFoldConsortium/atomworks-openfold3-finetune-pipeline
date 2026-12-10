@@ -36,3 +36,33 @@ Dropped: chain B, waters, DMS, protein residues further away and the original `T
 (one `TER` is written after the protein).
 
 Regenerate: `pixi run python src/tests/fixtures/ligand_inputs/make_fixtures.py --raw-dir <dir>`.
+
+## Predicted structures (`predicted/`)
+
+**Source.** OpenFold3 predictions shared by a pipeline user in a bug report: their structures were
+dropped by `prepare-inputs` with `LigandMatchError` because distance-based bonding added a bond
+across a four-membered ring. The files are verbatim (model 1, pLDDT in `B_iso_or_equiv`); each
+has one protein chain A and one ligand `LIG0` with its bonds in `chem_comp_bond` and no
+`chem_comp_atom`.
+
+| file | protein | ligand `LIG0` | extra bond from distances |
+|---|---|---|---|
+| `p021468.cif` | HDAC8 (UniProt Q9BY41) | `CC(Nc1c(NCCCCCC(=O)NO)c(=O)c1=O)C12CC3CC(CC(C3)C1)C2` (CHEMBL4244764) | both squaramide 4-ring diagonals, 1.89 and 1.95 Å |
+| `p049807.cif` | METTL3 (UniProt Q86U44) | `O=C(NCc1cn2cc(CNCC34CC(C3)C4)ccc2n1)c1cc(=O)n2ccccc2n1` (CHEMBL5406441) | bicyclo[1.1.1]pentane bridgeheads, 1.71 Å |
+
+## Heme (`heme/`)
+
+**Source.** PDB entry 101m (sperm whale myoglobin with heme, CC0), taken from atomworks'
+test file `tests/data/io/101m_arginine_nh1nh2_swapped.cif`. In that file the NH1/NH2 names of
+Arg 45 and Arg 118 are swapped on purpose; they are swapped back here (NH1 cis to CD, as in the
+PDB).
+
+| file | content |
+|---|---|
+| `heme/101m.pdb` | chain A only, model 1, first altloc, heavy atoms only; protein, `HEM` A 155 and `NBN`; waters and sulfate dropped |
+
+## Iron-sulfur cluster (`fes/`)
+
+**Source.** PDB entry 1fdn (2[4Fe-4S] ferredoxin from *Clostridium acidurici*, CC0), downloaded
+from RCSB. `fes/1fdn_sf4.pdb` holds the eight `HETATM` lines of `SF4` A 56, verbatim. In the CCD's
+SF4, FE*k* is bonded to every S except S*k*.

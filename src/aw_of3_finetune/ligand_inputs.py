@@ -1,19 +1,22 @@
 """Ligand definitions for in-house structures: bond orders from a SMILES, atom names from the input.
 
-The SMILES is the only source of bond orders; a restraint CIF (or the geometry) gives
-connectivity. A SMILES that cannot be matched onto the atoms is an error, never a fallback.
+The SMILES is the only source of bond orders. Connectivity comes from a restraint CIF, else
+from the input mmCIF's own chem_comp_bond rows, else from the geometry, minus any
+geometry-inferred bond the SMILES does not have. A SMILES that cannot be matched onto the
+atoms is an error, never a fallback.
 """
 
 import csv
 import hashlib
+import logging
 from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 from biotite.structure import AtomArray, BondList, BondType, filter_amino_acids, filter_nucleotides
-from biotite.structure.io.pdbx import CIFFile
+from biotite.structure.io.pdbx import CIFBlock, CIFFile
 from rdkit import Chem
-from rdkit.Chem import AllChem, rdDetermineBonds
+from rdkit.Chem import rdDetermineBonds
 
 REQUIRED_TABLE_COLUMNS = ("structure_id", "res_name", "smiles")
 PLACEHOLDER_RES_NAME = "LIG"
@@ -22,6 +25,9 @@ _HYDROGENS = {"H", "D"}
 _WATERS = {"HOH", "DOD", "WAT"}
 _BASE36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _CODE_SPACE = 36**4
+_MAX_EMBEDDINGS = 10_000
+
+_LOGGER = logging.getLogger(__name__)
 
 # (RDKit Kekulé order, aromatic flag) -> biotite bond type.
 _BOND_TYPES = {
@@ -30,6 +36,13 @@ _BOND_TYPES = {
     (Chem.BondType.TRIPLE, False): BondType.TRIPLE,
     (Chem.BondType.SINGLE, True): BondType.AROMATIC_SINGLE,
     (Chem.BondType.DOUBLE, True): BondType.AROMATIC_DOUBLE,
+    (Chem.BondType.DATIVE, False): BondType.COORDINATION,
+}
+
+# Kekule-independent bond type for the definition key.
+_KEY_BOND_TYPE = {
+    BondType.AROMATIC_SINGLE: BondType.AROMATIC,
+    BondType.AROMATIC_DOUBLE: BondType.AROMATIC,
 }
 
 
@@ -121,6 +134,37 @@ def read_restraint_bonds(path: Path, res_name: str) -> list[tuple[str, str]]:
     raise ValueError(f"{path}: no chem_comp_bond rows for {res_name!r}")
 
 
+def read_input_bonds(block: CIFBlock, res_name: str) -> list[tuple[str, str]] | None:
+    """Bonds (by atom name, any bond type) that an input mmCIF lists for one component.
+
+    Unlike read_restraint_bonds, no chem_comp_atom is needed: structure predictors (OF3, AF3,
+    Boltz) write chem_comp_bond for their ligands but not chem_comp_atom. Pairs may name
+    hydrogens; the caller keeps the heavy-atom ones.
+
+    Args:
+        block: The input's data block.
+        res_name: The component id (comp_id) to read.
+
+    Returns:
+        (atom name, atom name) pairs in file order, or None if the block has no
+        chem_comp_bond rows for res_name.
+    """
+    if "chem_comp_bond" not in block:
+        return None
+    bond_cat = block["chem_comp_bond"]
+    if "comp_id" not in bond_cat or "atom_id_1" not in bond_cat or "atom_id_2" not in bond_cat:
+        return None
+    is_bond = bond_cat["comp_id"].as_array() == res_name
+    if not is_bond.any():
+        return None
+    pairs = zip(
+        bond_cat["atom_id_1"].as_array()[is_bond],
+        bond_cat["atom_id_2"].as_array()[is_bond],
+        strict=True,
+    )
+    return [(str(a), str(b)) for a, b in pairs]
+
+
 def _heavy_atom_mol(
     elements: list[str], coords: np.ndarray, bonds: list[tuple[int, int]] | None
 ) -> Chem.RWMol:
@@ -140,6 +184,65 @@ def _heavy_atom_mol(
     return mol
 
 
+def _connectivity_query(template: Chem.Mol) -> Chem.Mol:
+    """The SMILES as a pattern of which atoms are bonded, for matching onto inferred bonds.
+
+    RDKit's substructure match with a molecule as the pattern requires equal bond types and
+    formal charges. Bonds inferred from distances are all single and their atoms are neutral,
+    so the SMILES' double, triple and aromatic bonds, and its charges, would never match.
+    Making every bond single and every atom neutral leaves only elements and connectivity to
+    compare; bond orders and charges are assigned from the SMILES afterwards.
+    """
+    query = Chem.RWMol(template)
+    for atom in query.GetAtoms():
+        atom.SetFormalCharge(0)
+        atom.SetIsAromatic(False)
+    for bond in query.GetBonds():
+        bond.SetBondType(Chem.BondType.SINGLE)
+        bond.SetIsAromatic(False)
+    return query.GetMol()
+
+
+def _drop_bonds_not_in_template(mol: Chem.RWMol, template: Chem.Mol) -> list[tuple[int, int]]:
+    """Remove geometry-inferred bonds the SMILES does not have; return the removed (i, j).
+
+    Distances add a bond between atoms that sit closer than the bonding cutoff without being
+    bonded, e.g. across a four-membered ring (bicyclo[1.1.1]pentane bridgeheads are ~1.85 A
+    apart, under the 1.98 A C-C cutoff). Each match of the SMILES' connectivity onto the
+    inferred bonds (every atom matched, since the counts are equal) maps each SMILES bond to
+    an inferred bond; the inferred bonds left over are the extra ones. Symmetry can give
+    several matches; the one whose leftover bonds are longest is used. mol is left unchanged
+    if the SMILES does not match.
+    """
+    mol.UpdatePropertyCache(strict=False)  # RDKit needs it before matching an unsanitized mol
+    matches = mol.GetSubstructMatches(
+        _connectivity_query(template),
+        uniquify=False,
+        useChirality=False,
+        maxMatches=_MAX_EMBEDDINGS,
+    )
+    if not matches:
+        return []
+    positions = mol.GetConformer().GetPositions()
+    inferred = {frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())) for b in mol.GetBonds()}
+
+    def extra(match: tuple[int, ...]) -> set[frozenset[int]]:
+        kept = {
+            frozenset((match[b.GetBeginAtomIdx()], match[b.GetEndAtomIdx()]))
+            for b in template.GetBonds()
+        }
+        return inferred - kept
+
+    def length(pairs: set[frozenset[int]]) -> float:
+        return sum(float(np.linalg.norm(np.subtract(*positions[sorted(p)]))) for p in pairs)
+
+    dropped = max((extra(match) for match in matches), key=length)
+    for pair in dropped:
+        i, j = sorted(pair)
+        mol.RemoveBond(i, j)
+    return [tuple(sorted(pair)) for pair in dropped]
+
+
 def ligand_definition(
     smiles: str,
     atom_names: list[str],
@@ -150,7 +253,9 @@ def ligand_definition(
     """Assign the SMILES' bond orders and charges onto the input's heavy atoms by template match.
 
     Hydrogens in the input are ignored. Connectivity comes from restraint_bonds when given,
-    else from the geometry.
+    else from the geometry. Geometry can infer extra bonds between close, unbonded atoms;
+    those the SMILES does not have are dropped (logged at INFO). A bond the SMILES needs but
+    the geometry or restraint_bonds lack is still an error.
 
     Args:
         smiles: The ligand's chemistry; one molecule.
@@ -198,23 +303,40 @@ def ligand_definition(
         mol = _heavy_atom_mol(heavy_elements, heavy_coords, bond_indices)
     except Exception as error:  # RDKit raises RuntimeError for bad elements or bonds
         raise LigandMatchError(f"cannot build the ligand's molecule: {error}") from error
+    if bond_indices is None and mol.GetNumBonds() > template.GetNumBonds():
+        dropped = _drop_bonds_not_in_template(mol, template)
+        if dropped:
+            _LOGGER.info(
+                "ignored %d distance-inferred bond(s) not in SMILES %r: %s",
+                len(dropped),
+                smiles,
+                ", ".join(f"{heavy_names[i]}-{heavy_names[j]}" for i, j in dropped),
+            )
     if mol.GetNumBonds() != template.GetNumBonds():
         raise LigandMatchError(
             f"SMILES {smiles!r} does not match: it has {template.GetNumBonds()} bonds, "
             f"the ligand's connectivity has {mol.GetNumBonds()}"
         )
+    # Copy the SMILES' bond types and charges onto the input atoms through a match of its
+    # connectivity. Unlike AssignBondOrdersFromTemplate this keeps dative (metal) bonds.
+    match = mol.GetSubstructMatch(_connectivity_query(template), useChirality=False)
+    if not match:
+        raise LigandMatchError(f"SMILES {smiles!r} does not match the ligand's connectivity")
+    kekule = Chem.Mol(template)
     try:
-        assigned = AllChem.AssignBondOrdersFromTemplate(template, mol)
-        Chem.Kekulize(assigned, clearAromaticFlags=False)
-    except Exception as error:  # RDKit raises ValueError or sanitization errors
-        raise LigandMatchError(f"SMILES {smiles!r} does not match the ligand: {error}") from error
-
+        Chem.Kekulize(kekule, clearAromaticFlags=False)
+    except Exception as error:  # RDKit raises KekulizeException
+        raise LigandMatchError(f"SMILES {smiles!r} cannot be kekulized: {error}") from error
     bonds = []
-    for bond in assigned.GetBonds():
+    for bond in kekule.GetBonds():
         key = (bond.GetBondType(), bond.GetIsAromatic())
         if key not in _BOND_TYPES:
             raise LigandMatchError(f"SMILES {smiles!r}: unsupported bond type {key}")
-        bonds.append((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(), _BOND_TYPES[key]))
+        i, j = match[bond.GetBeginAtomIdx()], match[bond.GetEndAtomIdx()]
+        bonds.append((i, j, _BOND_TYPES[key]))
+    charges = np.zeros(len(heavy), dtype=int)
+    for atom in kekule.GetAtoms():
+        charges[match[atom.GetIdx()]] = atom.GetFormalCharge()
 
     atoms = AtomArray(len(heavy))
     atoms.coord = heavy_coords
@@ -222,7 +344,7 @@ def ligand_definition(
     atoms.element = heavy_elements
     atoms.res_name[:] = PLACEHOLDER_RES_NAME
     atoms.hetero[:] = True
-    atoms.set_annotation("charge", [atom.GetFormalCharge() for atom in assigned.GetAtoms()])
+    atoms.set_annotation("charge", charges)
     atoms.set_annotation("leaving_atom_flag", np.zeros(len(heavy), dtype=bool))
     atoms.bonds = BondList(len(heavy), np.array(bonds, dtype=np.int64).reshape(-1, 3))
     return atoms
@@ -250,11 +372,15 @@ def _code_from_number(number: int) -> str:
 
 
 def _definition_key(definition: AtomArray, smiles: str) -> tuple:
-    """Canonical SMILES, atom names, charges and named bonds: what makes two definitions equal."""
+    """Canonical SMILES, atom names, charges and named bonds: what makes two definitions equal.
+
+    Aromatic bonds count as one type, so the two Kekule structures of a ring (which depend on
+    the order RDKit happened to match atoms in) give the same key.
+    """
     names = [str(name) for name in definition.atom_name]
     charges = tuple(int(c) for c in definition.charge)
     bonds = sorted(
-        (*sorted((names[i], names[j])), int(order))
+        (*sorted((names[i], names[j])), int(_KEY_BOND_TYPE.get(BondType(order), order)))
         for i, j, order in definition.bonds.as_array()
     )
     return (Chem.CanonSmiles(smiles), tuple(names), charges, tuple(bonds))

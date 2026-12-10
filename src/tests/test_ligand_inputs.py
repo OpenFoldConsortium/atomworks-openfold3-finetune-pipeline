@@ -21,6 +21,11 @@ from aw_of3_finetune.ligand_inputs import (
     unlisted_placeholders,
 )
 from ligand_helpers import (
+    HEME_CHARGED_SMILES,
+    HEME_DATIVE_SMILES,
+    HEME_PDB,
+    SF4_PDB,
+    SF4_SMILES,
     ACID_SMILES,
     INDOLE_SMILES,
     X00242_PDB,
@@ -452,3 +457,129 @@ def test_water_and_polymer_residues_are_ignored():
     actual = unlisted_placeholders(atoms, listed={"LIG"}, ccd=ccd)
 
     assert actual == []
+
+
+def _bond_block(rows: list[tuple[str, str, str]]) -> CIFBlock:
+    """A block with only chem_comp_bond rows (comp_id, atom_id_1, atom_id_2), as predictors write."""
+    block = CIFBlock()
+    block["chem_comp_bond"] = CIFCategory(
+        {
+            "comp_id": [row[0] for row in rows],
+            "atom_id_1": [row[1] for row in rows],
+            "atom_id_2": [row[2] for row in rows],
+            "value_order": ["SING"] * len(rows),
+        }
+    )
+    return block
+
+
+def test_input_bonds_are_read_without_chem_comp_atom():
+    block = _bond_block([("ALA", "N", "CA"), ("LIG", "C1", "C2"), ("LIG", "C2", "H1")])
+
+    actual = ligand_inputs.read_input_bonds(block, "LIG")
+
+    expected = [("C1", "C2"), ("C2", "H1")]
+    assert actual == expected
+
+
+def test_input_bonds_for_an_absent_component_are_none():
+    block = _bond_block([("ALA", "N", "CA")])
+
+    assert ligand_inputs.read_input_bonds(block, "LIG") is None
+    assert ligand_inputs.read_input_bonds(CIFBlock(), "LIG") is None
+
+
+def test_extra_restraint_bond_is_still_an_error(acid_atoms):
+    """Only distance-inferred bonds are dropped; a bond the user supplied is trusted."""
+    names, elements, coords = _inputs(acid_atoms)
+    restraint_bonds = [*read_restraint_bonds(X00242_RESTRAINT, "LIG"), ("CL1", "CL2")]
+
+    with pytest.raises(LigandMatchError, match="bonds"):
+        ligand_definition(ACID_SMILES, names, elements, coords, restraint_bonds)
+
+
+def test_bond_missing_from_the_geometry_is_still_an_error(acid_atoms):
+    names, elements, coords = _inputs(acid_atoms)
+    stretched = coords.copy()
+    stretched[names.index("CL1")] += 5.0  # pull CL1 far from its ring carbon
+
+    with pytest.raises(LigandMatchError, match="bonds"):
+        ligand_definition(ACID_SMILES, names, elements, stretched, None)
+
+
+def test_other_kekule_structure_of_a_ring_gets_the_same_code(acid_definition):
+    """Which ring bonds are double depends on RDKit's atom matching, not on the molecule."""
+    namer = LigandNamer(ccd_codes=frozenset())
+    flipped = acid_definition.copy()
+    bonds = flipped.bonds.as_array().copy()
+    swap = {BondType.AROMATIC_SINGLE: BondType.AROMATIC_DOUBLE,
+            BondType.AROMATIC_DOUBLE: BondType.AROMATIC_SINGLE}
+    for row in bonds:
+        row[2] = swap.get(BondType(row[2]), row[2])
+    flipped.bonds = BondList(flipped.array_length(), bonds)
+    assert definition_smiles(flipped) == definition_smiles(acid_definition)
+
+    first = namer.name_for(acid_definition, ACID_SMILES)
+    second = namer.name_for(flipped, ACID_SMILES)
+
+    assert second == first
+
+
+@pytest.mark.parametrize("smiles", ["C[N+](=O)[O-]", "c1ccccc1C#N"])
+def test_connectivity_query_matches_single_neutral_inferred_bonds(smiles):
+    """Charged, double, triple and aromatic SMILES bonds match single bonds between neutral atoms."""
+    template = Chem.MolFromSmiles(smiles)
+    inferred = Chem.RWMol()
+    for atom in template.GetAtoms():
+        inferred.AddAtom(Chem.Atom(atom.GetAtomicNum()))
+    for bond in template.GetBonds():
+        inferred.AddBond(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(), Chem.BondType.SINGLE)
+    inferred.UpdatePropertyCache(strict=False)
+
+    assert not inferred.HasSubstructMatch(template)
+    assert inferred.HasSubstructMatch(ligand_inputs._connectivity_query(template))
+
+
+def _heme_atoms() -> AtomArray:
+    return ligand_atoms(HEME_PDB, res_id=155)
+
+
+def test_heme_dative_bonds_are_kept_as_coordination_bonds():
+    names, elements, coords = _inputs(_heme_atoms())
+
+    actual = ligand_definition(HEME_DATIVE_SMILES, names, elements, coords, None)
+
+    iron = list(actual.atom_name).index("FE")
+    neighbours, types = actual.bonds.get_bonds(iron)
+    assert sorted(str(actual.atom_name[i]) for i in neighbours) == ["NA", "NB", "NC", "ND"]
+    assert sorted(BondType(t).name for t in types) == ["COORDINATION"] * 2 + ["SINGLE"] * 2
+
+
+def test_heme_with_charge_separated_iron_bonds_is_defined():
+    names, elements, coords = _inputs(_heme_atoms())
+
+    actual = ligand_definition(HEME_CHARGED_SMILES, names, elements, coords, None)
+
+    iron = list(actual.atom_name).index("FE")
+    assert actual.charge[iron] == -2
+    assert len(actual.bonds.get_bonds(iron)[0]) == 4
+
+
+def test_heme_as_separate_iron_ion_is_rejected():
+    """A multi-fragment SMILES is not matched onto one residue."""
+    names, elements, coords = _inputs(_heme_atoms())
+    smiles = "CC1=C(CCC(=O)O)C2=Cc3[n-]c(C=C4N=C(C=c5[n-]c(=CC1=N2)c(C)c5C=C)C(C)=C4C=C)c(C)c3CCC(=O)O.[Fe+2]"
+
+    with pytest.raises(LigandMatchError, match="more than one molecule"):
+        ligand_definition(smiles, names, elements, coords, None)
+
+
+def test_iron_sulfur_cluster_drops_the_distance_inferred_iron_iron_bonds():
+    atoms = ligand_atoms(SF4_PDB, res_id=56)
+    names, elements, coords = _inputs(atoms)
+
+    actual = ligand_definition(SF4_SMILES, names, elements, coords, None)
+
+    pairs = {frozenset((str(names[i]), str(names[j]))) for i, j, _ in actual.bonds.as_array()}
+    expected = {frozenset((f"FE{k}", f"S{j}")) for k in range(1, 5) for j in range(1, 5) if j != k}
+    assert pairs == expected
